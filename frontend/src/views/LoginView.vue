@@ -4,26 +4,27 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 const router = useRouter()
 const authStore = useAuthStore()
+const username = ref('')
 const password = ref('')
 const error = ref('')
 const loading = ref(false)
 
 async function handleLogin() {
   error.value = ''
-  if (!password.value) {
-    error.value = '请输入密码'
+  if (!username.value || !password.value) {
+    error.value = '请输入用户名和密码'
     return
   }
   loading.value = true
   try {
-    const data = await authStore.login(password.value)
+    const data = await authStore.login(username.value, password.value)
     if (data.ok) {
       router.replace('/')
     } else {
-      error.value = data.error || '密码是我们故事开始的日子'
+      error.value = data.error || '登录失败'
     }
   } catch {
-    error.value = '登录失败,请稍后重试'
+    error.value = '登录失败，请稍后重试'
   } finally {
     loading.value = false
   }
@@ -35,12 +36,23 @@ async function handleLogin() {
     <section class="hero">
       <h1>只道当时是寻常</h1>
       <p>先登录，再一起进入我们的回忆与心动时刻。</p>
-      <div class="hero-note">系统已开启访问控制，仅允许授权密码进入。</div>
+      <div class="hero-note">系统已开启访问控制，仅允许授权用户进入。</div>
     </section>
     <section class="panel">
       <h2>欢迎回来</h2>
-      <p class="subtitle">请输入密码继续访问</p>
+      <p class="subtitle">请输入账号密码继续访问</p>
       <form @submit.prevent="handleLogin" novalidate>
+        <div class="form-row">
+          <label for="username">用户名</label>
+          <input
+            id="username"
+            v-model="username"
+            type="text"
+            autocomplete="username"
+            placeholder="请输入用户名"
+            @input="error = ''"
+          />
+        </div>
         <div class="form-row">
           <label for="password">密码</label>
           <input
@@ -56,7 +68,7 @@ async function handleLogin() {
           {{ loading ? '登录中...' : '进入页面' }}
         </button>
         <p class="error-text" role="status" aria-live="polite">{{ error }}</p>
-        <p class="safe-tip">登录成功后会自动跳转到主页。</p>
+        <p class="register-link">还没有账号？<router-link to="/register">立即注册</router-link></p>
       </form>
     </section>
   </main>
@@ -193,10 +205,21 @@ async function handleLogin() {
   color: var(--error);
 }
 
-.safe-tip {
+.register-link {
   margin-top: 14px;
-  font-size: 12px;
+  font-size: 13px;
   color: rgba(255, 255, 255, 0.64);
+  text-align: center;
+}
+
+.register-link a {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.register-link a:hover {
+  text-decoration: underline;
 }
 
 @media (max-width: 860px) {
