@@ -215,8 +215,14 @@ def test_oss_bgm_existing_object_returns_signed_url(restore_bgm, monkeypatch):
     assert data["title"] == "ok"
 
 
-def test_meting_bgm_returns_resolved_url(restore_bgm, monkeypatch):
-    monkeypatch.setattr(music, "resolve_meting_url", lambda song_id, platform: f"https://cdn/{song_id}.mp3")
+def test_meting_bgm_returns_proxy_without_pre_resolution(restore_bgm, monkeypatch):
+    monkeypatch.setattr(
+        music,
+        "resolve_meting_url",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("BGM 配置不应预解析音源")
+        ),
+    )
     admin = _client_with_role("admin")
     admin.put(
         "/api/music/bgm",

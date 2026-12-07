@@ -28,10 +28,33 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
+
+class SelectiveGZipMiddleware:
+    """应用 GZip，但跳过音频流等不适合压缩的响应。"""
+
+    def __init__(self, app, *, minimum_size: int = 1000, excluded_path_prefixes=()):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+        self.excluded_path_prefixes = tuple(excluded_path_prefixes)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and any(
+            scope.get("path", "").startswith(prefix)
+            for prefix in self.excluded_path_prefixes
+        ):
+            await self.app(scope, receive, send)
+            return
+        await self.gzip(scope, receive, send)
+
+
 app = FastAPI(title="xiguasaiLove", docs_url="/docs/api")
 
 # GZip 压缩 (对超过 1KB 的响应进行压缩传输)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(
+    SelectiveGZipMiddleware,
+    minimum_size=1000,
+    excluded_path_prefixes=("/api/music/stream", "/api/music/bgm/file/"),
+)
 
 # CORS：默认只允许同源。需要跨域开发时通过 CORS_ORIGINS 显式列出。
 _cors_origins = [
@@ -119,6 +142,12 @@ def startup():
             )
     except Exception as e:
         logger.warning("数据库初始化失败（部分功能可能不可用）: %s", e)
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """关闭应用级连接池。"""
+    await music.close_audio_http_client()
 
 
 # 静态文件（assets 等）。干净克隆可能还没有前端构建产物，

@@ -1,14 +1,47 @@
+from fastapi import FastAPI
+from fastapi.responses import Response
 from fastapi.testclient import TestClient
-from fastapi.middleware.gzip import GZipMiddleware
-from backend.main import app
+from backend.main import SelectiveGZipMiddleware, app
 
 client = TestClient(app)
 
-def test_gzip_compression_enabled():
-    # 因为 httpx 的 TestClient 会自动透明解压 gzip 数据并移除 'Content-Encoding' 响应头，
-    # 在单元测试中直接 assert 头部不准确，我们通过检查 FastAPI 是否正确挂载了该 Middleware 来断言
-    is_gzip_enabled = any(
-        middleware.cls == GZipMiddleware
-        for middleware in app.user_middleware
+def test_selective_gzip_middleware_enabled():
+    gzip_middleware = next(
+        (
+            middleware
+            for middleware in app.user_middleware
+            if middleware.cls is SelectiveGZipMiddleware
+        ),
+        None,
     )
-    assert is_gzip_enabled, "GZipMiddleware was not added to the FastAPI app"
+    assert gzip_middleware is not None, "SelectiveGZipMiddleware was not added"
+    assert gzip_middleware.kwargs["excluded_path_prefixes"] == (
+        "/api/music/stream",
+        "/api/music/bgm/file/",
+    )
+
+
+def test_selective_gzip_skips_audio_and_keeps_text_compression():
+    test_app = FastAPI()
+    test_app.add_middleware(
+        SelectiveGZipMiddleware,
+        minimum_size=1,
+        excluded_path_prefixes=("/audio",),
+    )
+    payload = b"x" * 2000
+
+    @test_app.get("/text")
+    def text():
+        return Response(payload, media_type="text/plain")
+
+    @test_app.get("/audio")
+    def audio():
+        return Response(payload, media_type="audio/mpeg")
+
+    test_client = TestClient(test_app)
+    text_response = test_client.get("/text", headers={"Accept-Encoding": "gzip"})
+    audio_response = test_client.get("/audio", headers={"Accept-Encoding": "gzip"})
+
+    assert text_response.headers.get("content-encoding") == "gzip"
+    assert "content-encoding" not in audio_response.headers
+    assert audio_response.content == payload

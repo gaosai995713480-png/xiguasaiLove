@@ -17,7 +17,6 @@ vi.mock('../api', async (importOriginal) => {
     },
     musicApi: {
       ...actual.musicApi,
-      url: vi.fn(),
       lyric: vi.fn().mockResolvedValue({ lyric: '' }),
     },
   }
@@ -27,7 +26,6 @@ describe('useMusicStore', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.mocked(bgmApi.get).mockReset()
-    vi.mocked(musicApi.url).mockReset()
     vi.mocked(musicApi.lyric).mockReset()
     vi.mocked(musicApi.lyric).mockResolvedValue({ lyric: '' })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -145,37 +143,29 @@ describe('useMusicStore', () => {
   })
 
   describe('play', () => {
-    it('网易云 http 直链升到 https 再播放', async () => {
-      vi.mocked(musicApi.url).mockResolvedValue({
-        url: 'http://m801.music.126.net/song.mp3',
-      })
+    it('直接使用稳定的同源 stream 地址播放', async () => {
       const store = useMusicStore()
       store.songs = [{ id: 1, netease_id: '2067368745', platform: 'netease', title: '歌', artist: '唱' }]
 
       await store.play(0)
 
-      expect(store.audio.src).toBe('https://m801.music.126.net/song.mp3')
+      expect(store.audio.src).toContain('/api/music/stream?id=2067368745&platform=netease')
       expect(store.isPlaying).toBe(true)
       expect(store.playError).toBe('')
     })
 
-    it('同源代理地址原样播放', async () => {
-      vi.mocked(musicApi.url).mockResolvedValue({
-        url: '/api/music/stream?id=1&platform=netease',
-      })
+    it('播放不再请求 URL 预解析接口', async () => {
       const store = useMusicStore()
       store.songs = [{ id: 1, netease_id: '1', platform: 'netease', title: '歌', artist: '唱' }]
 
       await store.play(0)
 
+      expect(musicApi.url).toBeUndefined()
       expect(store.audio.src).toContain('/api/music/stream?id=1&platform=netease')
       expect(store.isPlaying).toBe(true)
     })
 
-    it('播放失败后再点播放会重新拉直链', async () => {
-      vi.mocked(musicApi.url)
-        .mockResolvedValueOnce({ url: 'https://bad.example/x.mp3' })
-        .mockResolvedValueOnce({ url: '/api/music/stream?id=1&platform=netease' })
+    it('播放失败后再点播放会重试当前 stream 地址', async () => {
       const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
       playSpy.mockRejectedValueOnce(
         Object.assign(new Error('no source'), { name: 'NotSupportedError' }),
@@ -188,14 +178,12 @@ describe('useMusicStore', () => {
       expect(store.playError).toBe('音频加载失败（NotSupportedError）')
 
       await store.togglePlay()
-      expect(musicApi.url).toHaveBeenCalledTimes(2)
+      expect(playSpy).toHaveBeenCalledTimes(2)
+      expect(store.audio.src).toContain('/api/music/stream?id=1&platform=netease')
       expect(store.isPlaying).toBe(true)
     })
 
     it('音源不被 Chrome 支持时提示加载失败', async () => {
-      vi.mocked(musicApi.url).mockResolvedValue({
-        url: 'https://m801.music.126.net/song.mp3',
-      })
       vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
         Object.assign(new Error('no source'), { name: 'NotSupportedError' }),
       )
@@ -208,10 +196,11 @@ describe('useMusicStore', () => {
       expect(store.playError).toBe('音频加载失败（NotSupportedError）')
     })
 
-    it('旧歌曲 URL 晚返回时不能覆盖后点的歌曲', async () => {
+    it('快速连续播放时只跟随最后一次选择', async () => {
       let resolveFirst
       let resolveSecond
-      vi.mocked(musicApi.url)
+      const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+      playSpy
         .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
         .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
 
@@ -224,15 +213,15 @@ describe('useMusicStore', () => {
       const firstPlay = store.play(0)
       const secondPlay = store.play(1)
 
-      resolveSecond({ url: 'https://example.com/second.mp3' })
+      expect(store.audio.src).toContain('/api/music/stream?id=2&platform=netease')
+      resolveSecond()
       await secondPlay
-      expect(store.audio.src).toBe('https://example.com/second.mp3')
       expect(store.currentIndex).toBe(1)
 
-      resolveFirst({ url: 'https://example.com/first.mp3' })
+      resolveFirst()
       await firstPlay
 
-      expect(store.audio.src).toBe('https://example.com/second.mp3')
+      expect(store.audio.src).toContain('/api/music/stream?id=2&platform=netease')
       expect(store.currentIndex).toBe(1)
       expect(store.isPlaying).toBe(true)
     })

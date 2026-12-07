@@ -1,4 +1,5 @@
 """共享歌单路由"""
+import asyncio
 import json
 import time
 import logging
@@ -30,17 +31,23 @@ BGM_CONFIG_KEY = "HOME_BGM"
 # 上传音频体积上限，避免超大文件把整个请求体读进内存
 MAX_AUDIO_BYTES = 30 * 1024 * 1024
 _AUDIO_FETCH_HEADERS = {
+    "Accept-Encoding": "identity",
     "Referer": "https://music.163.com/",
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
     ),
 }
-_URL_CACHE_TTL = 120
+_URL_CACHE_TTL = 900
 _URL_CACHE_MAX_ENTRIES = 512
 _MAX_AUDIO_STREAM_BYTES = 200 * 1024 * 1024
 _url_cache: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
 _url_cache_lock = Lock()
+_url_resolve_locks: dict[tuple[str, str], Lock] = {}
+_url_resolve_locks_guard = Lock()
+_audio_client: httpx.AsyncClient | None = None
+_audio_client_loop = None
+_audio_client_lock = Lock()
 
 
 def _prune_url_cache_locked(now: float) -> None:
@@ -66,6 +73,12 @@ def _store_cached_url(cache_key: tuple[str, str], expires_at: float, url: str) -
         _url_cache[cache_key] = (expires_at, url)
         _url_cache.move_to_end(cache_key)
         _prune_url_cache_locked(time.time())
+
+
+def _resolve_lock_for(cache_key: tuple[str, str]) -> Lock:
+    """同一歌曲共用解析锁，不同歌曲可以并行解析。"""
+    with _url_resolve_locks_guard:
+        return _url_resolve_locks.setdefault(cache_key, Lock())
 
 
 @router.get("/music")
@@ -189,18 +202,25 @@ def resolve_meting_url(song_id: str, platform: str) -> str:
     if hit:
         return cached_url
 
-    result = call_meting("url", platform=platform, id=song_id)
-    url = ""
-    if result.get("ok"):
-        data = result.get("data", {})
-        url = data.get("url", "") if isinstance(data, dict) else ""
-    url = to_https_media_url(url)
-    if not url:
-        logger.warning("meting 未返回可播放直链 song_id=%s platform=%s", song_id, platform)
-        _store_cached_url(cache_key, now + 20, "")
-        return ""
-    _store_cached_url(cache_key, now + _URL_CACHE_TTL, url)
-    return url
+    # 同一首歌可能被浏览器并发发起多个 Range 请求。首次缓存未命中时
+    # 只允许一个请求启动 Node/Meting，其余请求等待后直接复用结果。
+    with _resolve_lock_for(cache_key):
+        hit, cached_url = _get_cached_url(cache_key, time.time())
+        if hit:
+            return cached_url
+
+        result = call_meting("url", platform=platform, id=song_id)
+        url = ""
+        if result.get("ok"):
+            data = result.get("data", {})
+            url = data.get("url", "") if isinstance(data, dict) else ""
+        url = to_https_media_url(url)
+        if not url:
+            logger.warning("meting 未返回可播放直链 song_id=%s platform=%s", song_id, platform)
+            _store_cached_url(cache_key, time.time() + 20, "")
+            return ""
+        _store_cached_url(cache_key, time.time() + _URL_CACHE_TTL, url)
+        return url
 
 
 def playback_proxy_url(song_id: str, platform: str) -> str:
@@ -215,21 +235,48 @@ def music_url(id: str = "", platform: str = "netease", _=Depends(require_auth)):
         return JSONResponse({"error": "id is required"}, status_code=400)
     if platform not in METING_PLATFORMS:
         platform = "netease"
-    if not resolve_meting_url(id, platform):
-        return {"url": ""}
     return {"url": playback_proxy_url(id, platform)}
 
 
-async def _open_audio_upstream(url: str, headers: dict[str, str]):
-    timeout = httpx.Timeout(20.0, connect=10.0, read=60.0, write=20.0, pool=10.0)
-    client = httpx.AsyncClient(timeout=timeout, follow_redirects=True)
-    try:
-        request = client.build_request("GET", url, headers=headers)
-        response = await client.send(request, stream=True)
-        return client, response
-    except BaseException:
+def _get_audio_http_client() -> httpx.AsyncClient:
+    global _audio_client, _audio_client_loop
+    loop = asyncio.get_running_loop()
+    with _audio_client_lock:
+        if (
+            _audio_client is None
+            or _audio_client.is_closed
+            or _audio_client_loop is not loop
+        ):
+            timeout = httpx.Timeout(
+                20.0, connect=10.0, read=60.0, write=20.0, pool=10.0
+            )
+            _audio_client = httpx.AsyncClient(
+                timeout=timeout,
+                follow_redirects=True,
+                limits=httpx.Limits(
+                    max_connections=20,
+                    max_keepalive_connections=10,
+                    keepalive_expiry=30.0,
+                ),
+            )
+            _audio_client_loop = loop
+        return _audio_client
+
+
+async def close_audio_http_client() -> None:
+    global _audio_client, _audio_client_loop
+    with _audio_client_lock:
+        client = _audio_client
+        _audio_client = None
+        _audio_client_loop = None
+    if client is not None and not client.is_closed:
         await client.aclose()
-        raise
+
+
+async def _open_audio_upstream(url: str, headers: dict[str, str]):
+    client = _get_audio_http_client()
+    request = client.build_request("GET", url, headers=headers)
+    return await client.send(request, stream=True)
 
 
 @router.get("/music/stream")
@@ -252,8 +299,11 @@ async def music_stream(
     range_header = request.headers.get("range")
     if range_header:
         headers["Range"] = range_header
+    if_range = request.headers.get("if-range")
+    if if_range:
+        headers["If-Range"] = if_range
     try:
-        client, upstream = await _open_audio_upstream(url, headers)
+        upstream = await _open_audio_upstream(url, headers)
     except (httpx.HTTPError, ValueError):
         logger.warning("拉取音源失败 song_id=%s", id, exc_info=True)
         return JSONResponse({"error": "音源拉取失败"}, status_code=502)
@@ -267,18 +317,24 @@ async def music_stream(
             content_type,
         )
         await upstream.aclose()
-        await client.aclose()
         return JSONResponse({"error": "音源不可用"}, status_code=502)
 
-    out_headers = {"Accept-Ranges": upstream.headers.get("accept-ranges", "bytes")}
+    out_headers = {
+        "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
+        "Cache-Control": "private, max-age=3600",
+        "X-Accel-Buffering": "no",
+    }
     if upstream.headers.get("content-range"):
         out_headers["Content-Range"] = upstream.headers["content-range"]
+    if upstream.headers.get("etag"):
+        out_headers["ETag"] = upstream.headers["etag"]
+    if upstream.headers.get("last-modified"):
+        out_headers["Last-Modified"] = upstream.headers["last-modified"]
     if upstream.headers.get("content-length"):
         out_headers["Content-Length"] = upstream.headers["content-length"]
         try:
             if int(upstream.headers["content-length"]) > _MAX_AUDIO_STREAM_BYTES:
                 await upstream.aclose()
-                await client.aclose()
                 return JSONResponse({"error": "音源文件过大"}, status_code=413)
         except ValueError:
             pass
@@ -300,7 +356,6 @@ async def music_stream(
             logger.warning("音源流读取中断 song_id=%s", id, exc_info=True)
         finally:
             await upstream.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         iter_audio(),
@@ -391,7 +446,7 @@ def get_home_bgm(_=Depends(require_auth)):
     if source == "meting":
         platform = bgm.get("platform", "netease")
         song_id = str(bgm.get("song_id", ""))
-        url = playback_proxy_url(song_id, platform) if resolve_meting_url(song_id, platform) else ""
+        url = playback_proxy_url(song_id, platform)
     elif source == "local":
         platform = ""
         url = _local_audio_url(bgm.get("audio_key", ""), bgm.get("storage", "local"))
@@ -502,4 +557,11 @@ def get_bgm_file(audio_key: str, _=Depends(require_auth)):
     if not target.is_file():
         return JSONResponse({"error": "audio not found"}, status_code=404)
 
-    return FileResponse(target, media_type=audio_mime_type(safe_key))
+    return FileResponse(
+        target,
+        media_type=audio_mime_type(safe_key),
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Accel-Buffering": "no",
+        },
+    )

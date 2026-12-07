@@ -128,36 +128,24 @@ export const useMusicStore = defineStore('music', () => {
     playError.value = ''
     mediaLoading.value = true
     audio.loop = false  // 歌单按顺序播放，清掉 BGM 留下的循环标记
-    loadLyrics(s.netease_id, s.platform || 'netease')
+    audio.src = musicApi.streamUrl(s.netease_id, s.platform || 'netease')
     try {
-      const data = await musicApi.url(s.netease_id, s.platform || 'netease')
+      await audio.play()
       if (requestId !== mediaRequestId) return
-      if (data.url) {
-        audio.src = toHttpsMediaUrl(data.url)
-        // B5: 统一 try/catch 处理浏览器播放拒绝
-        try {
-          await audio.play()
-          if (requestId === mediaRequestId) isPlaying.value = true
-        } catch (e) {
-          if (requestId !== mediaRequestId) return
-          isPlaying.value = false
-          if (e.name === 'NotAllowedError') {
-            playError.value = '浏览器阻止自动播放，请手动点击播放'
-          } else if (e.name !== 'AbortError') {
-            playError.value = `音频加载失败（${e.name}）`
-          }
-        }
-      } else {
-        // B1: 播放链接获取失败给用户反馈
-        isPlaying.value = false
-        playError.value = '该歌曲暂无播放源'
-      }
+      isPlaying.value = true
     } catch (e) {
       if (requestId !== mediaRequestId) return
       isPlaying.value = false
-      playError.value = '播放请求失败'
+      if (e.name === 'NotAllowedError') {
+        playError.value = '浏览器阻止自动播放，请手动点击播放'
+      } else if (e.name !== 'AbortError') {
+        playError.value = `音频加载失败（${e.name}）`
+      }
     } finally {
-      if (requestId === mediaRequestId) mediaLoading.value = false
+      if (requestId === mediaRequestId) {
+        mediaLoading.value = false
+        loadLyrics(s.netease_id, s.platform || 'netease')
+      }
     }
   }
 

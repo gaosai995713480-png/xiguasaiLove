@@ -210,8 +210,13 @@ export const musicApi = {
   remove: (id) => del(`/api/music?id=${id}`),
   search: (keyword, platform = 'netease', limit = 8) =>
     get(`/api/music/search?keyword=${encodeURIComponent(keyword)}&platform=${platform}&limit=${limit}`),
-  url: (id, platform = 'netease') =>
-    get(`/api/music/url?id=${id}&platform=${platform}`),
+  streamUrl: (id, platform = 'netease') => {
+    const params = new URLSearchParams({
+      id: String(id),
+      platform: platform || 'netease',
+    })
+    return `/api/music/stream?${params.toString()}`
+  },
   lyric: (id, platform = 'netease') =>
     get(`/api/music/lyric?id=${id}&platform=${platform}`),
 }
