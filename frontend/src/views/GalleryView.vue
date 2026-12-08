@@ -341,10 +341,6 @@ async function handleUpload(e) {
         progress: Math.round(((index + 1) / files.length) * 100),
       })
     }
-    if (uploadedCount) {
-      page.value = 1
-      await loadPhotos()
-    }
   }
   finally {
     dismissUploadNotice(progressNoticeId)
@@ -367,6 +363,8 @@ async function handleUpload(e) {
       progressLabel: '上传完成',
       actionLabel: '查看',
     })
+    page.value = 1
+    void loadPhotos()
   } else {
     addUploadNotice({
       type: 'error',
@@ -390,8 +388,6 @@ async function handleImport(e) {
     const result = await photoApi.importZip(file)
     const saved = Number(result?.saved) || 0
     const skipped = Number(result?.skipped) || 0
-    page.value = 1
-    await loadPhotos()
     dismissUploadNotice(progressNoticeId)
     if (saved > 0) {
       addUploadNotice({
@@ -402,6 +398,8 @@ async function handleImport(e) {
         progressLabel: '导入完成',
         actionLabel: '查看',
       })
+      page.value = 1
+      void loadPhotos()
     } else {
       addUploadNotice({
         type: 'warning',

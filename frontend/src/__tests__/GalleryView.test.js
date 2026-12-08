@@ -40,6 +40,12 @@ vi.mock('vue-router', () => ({
 
 const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 0))
 
+function deferred() {
+  let resolve
+  const promise = new Promise((res) => { resolve = res })
+  return { promise, resolve }
+}
+
 describe('GalleryView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -133,6 +139,45 @@ describe('GalleryView', () => {
     expect(wrapper.text()).toContain('第二张失败')
     expect(wrapper.text()).toContain('成功 2 张')
     expect(wrapper.find('.upload-notice').text()).toContain('上传完成：成功 2 张，失败 1 张')
+  })
+
+  it('列表刷新卡住时也不会让上传状态一直停留', async () => {
+    const refresh = deferred()
+    mockList
+      .mockResolvedValueOnce([
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
+      ])
+      .mockReturnValueOnce(refresh.promise)
+    mockUpload.mockResolvedValue({ ok: true, saved: 1, name: 'new.jpg' })
+
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const uploadInput = wrapper.find('input[type="file"][multiple]')
+    Object.defineProperty(uploadInput.element, 'files', {
+      value: [new File(['ok'], 'new.jpg', { type: 'image/jpeg' })],
+      configurable: true,
+    })
+    await uploadInput.trigger('change')
+    await flushPromises()
+
+    expect(wrapper.find('.upload-notice.is-progress').exists()).toBe(false)
+    expect(wrapper.find('.upload-notice').text()).toContain('1 张照片上传成功')
+    expect(wrapper.find('.gallery-action-btn').text()).toContain('上传')
+
+    refresh.resolve([])
   })
 
   it('ZIP 导入成功后展示明确提示', async () => {

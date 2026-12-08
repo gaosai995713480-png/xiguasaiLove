@@ -80,7 +80,7 @@ const emit = defineEmits(['dismiss', 'action'])
 .upload-notice-region {
   position: fixed;
   z-index: 80;
-  top: calc(var(--topbar-height) + 12px);
+  top: calc(var(--topbar-actual-height) + 12px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -300,7 +300,7 @@ const emit = defineEmits(['dismiss', 'action'])
 
 @media (max-width: 720px) {
   .upload-notice-region {
-    top: calc(var(--topbar-height) + 8px);
+    top: calc(var(--topbar-actual-height) + 8px);
     width: calc(100vw - 20px);
   }
 
