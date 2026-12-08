@@ -389,9 +389,8 @@ describe('GalleryView', () => {
     expect(wrapper.find('.lightbox-download').attributes('href')).toBe('/photos/download/sample.jpg')
     await wrapper.find('.lightbox-close').trigger('click')
 
-    const manageButton = wrapper.findAll('.manage-bar .gallery-action-btn')
-      .find(button => button.text().includes('管理照片'))
-    await manageButton.trigger('click')
+    await wrapper.get('[aria-label="管理照片"]').trigger('click')
+    expect(wrapper.find('.manage-bar').exists()).toBe(true)
     await wrapper.find('.gallery-item').trigger('click')
     expect(wrapper.find('.is-danger').text()).toContain('1')
 
@@ -416,7 +415,7 @@ describe('GalleryView', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('.manage-bar').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="管理照片"]').exists()).toBe(true)
     expect(wrapper.find('.photo-edit-btn').exists()).toBe(true)
   })
 

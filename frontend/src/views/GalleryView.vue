@@ -3,6 +3,7 @@ import { computed, reactive, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
 import GlassModal from '../components/GlassModal.vue'
+import GalleryIcon from '../components/GalleryIcon.vue'
 import UploadNoticeStack from '../components/UploadNoticeStack.vue'
 import { photoApi, galleryApi } from '../api'
 import { useContextStore } from '../stores/context'
@@ -522,10 +523,39 @@ onBeforeUnmount(() => {
     <TopBar title="💕 心动画廊" @back="router.push('/')">
       <input ref="uploadInput" type="file" accept="image/*,.heic,.heif" multiple hidden @change="handleUpload" />
       <input ref="importInput" type="file" accept=".zip" hidden @change="handleImport" />
-      <button class="gallery-action-btn" :disabled="uploading" @click="uploadInput?.click()">
-        {{ uploading && uploadProgress ? `上传 ${uploadProgress}` : '📷 上传' }}
-      </button>
-      <button class="gallery-action-btn" :disabled="uploading" @click="importInput?.click()">📦 导入</button>
+      <div class="gallery-top-actions" role="group" aria-label="照片操作">
+        <button
+          class="gallery-action-btn has-label is-primary"
+          type="button"
+          aria-label="上传照片"
+          :disabled="uploading"
+          @click="uploadInput?.click()"
+        >
+          <GalleryIcon name="upload" />
+          <span class="gallery-action-label">{{ uploading && uploadProgress ? `上传 ${uploadProgress}` : '上传' }}</span>
+        </button>
+        <button
+          class="gallery-action-btn has-label"
+          type="button"
+          aria-label="导入 ZIP"
+          :disabled="uploading"
+          @click="importInput?.click()"
+        >
+          <GalleryIcon name="folder-up" />
+          <span class="gallery-action-label">导入</span>
+        </button>
+        <button
+          class="gallery-action-btn is-icon"
+          :class="{ 'is-active': selectionMode }"
+          type="button"
+          :aria-label="selectionMode ? '退出照片管理' : '管理照片'"
+          :aria-pressed="selectionMode ? 'true' : 'false'"
+          :title="selectionMode ? '退出照片管理' : '管理照片'"
+          @click="toggleSelectionMode"
+        >
+          <GalleryIcon name="sliders" />
+        </button>
+      </div>
       <span class="photo-count">{{ total ? `共 ${total} 张` : '' }}</span>
     </TopBar>
 
@@ -533,53 +563,59 @@ onBeforeUnmount(() => {
       解锁画廊后即可上传、编辑和删除照片；支持手机相册多选，iPhone HEIC 会自动转换为 JPG。
     </p>
 
-    <div class="gallery-toolbar">
-      <input
-        v-model="searchKeyword"
-        type="search"
-        class="gallery-search"
-        placeholder="搜索文件名或描述"
-        aria-label="搜索照片"
-        @keydown.enter="applyFilters"
-      />
-      <select v-model="albumFilter" class="album-select" aria-label="按相册筛选" @change="applyFilters">
-        <option value="">全部相册</option>
-        <option v-for="album in albums" :key="album.name" :value="album.name">
-          {{ albumLabel(album.name) }}（{{ album.count }}）
-        </option>
-      </select>
-      <select v-model="sortOrder" class="album-select" aria-label="照片排序" @change="applyFilters">
-        <option value="time_desc">最新上传</option>
-        <option value="time_asc">最早上传</option>
-        <option value="filename">文件名</option>
-      </select>
-      <button class="gallery-action-btn" type="button" @click="applyFilters">筛选</button>
+    <div class="gallery-toolbar" role="toolbar" aria-label="相册筛选与排序">
+      <label class="gallery-search-shell">
+        <GalleryIcon name="search" />
+        <input
+          v-model="searchKeyword"
+          type="search"
+          class="gallery-search"
+          placeholder="搜索照片"
+          aria-label="搜索照片"
+          @change="applyFilters"
+          @keydown.enter="applyFilters"
+        />
+      </label>
+      <label class="gallery-select-shell">
+        <select v-model="albumFilter" class="gallery-select" aria-label="按相册筛选" @change="applyFilters">
+          <option value="">全部相册</option>
+          <option v-for="album in albums" :key="album.name" :value="album.name">
+            {{ albumLabel(album.name) }}（{{ album.count }}）
+          </option>
+        </select>
+        <GalleryIcon name="chevron-down" />
+      </label>
+      <label class="gallery-select-shell">
+        <select v-model="sortOrder" class="gallery-select" aria-label="照片排序" @change="applyFilters">
+          <option value="time_desc">最新上传</option>
+          <option value="time_asc">最早上传</option>
+          <option value="filename">文件名</option>
+        </select>
+        <GalleryIcon name="chevron-down" />
+      </label>
       <button
         v-if="albumFilter || searchKeyword"
-        class="gallery-action-btn"
+        class="gallery-clear-btn"
         type="button"
         @click="clearFilters"
       >清除</button>
     </div>
 
-    <div class="manage-bar">
+    <div v-if="selectionMode" class="manage-bar" role="toolbar" aria-label="照片批量操作">
+      <span class="manage-summary">已选 {{ selectedCount }} 张</span>
+      <button class="gallery-action-btn" type="button" @click="selectAllVisible">
+        <GalleryIcon name="check-square" />
+        <span>{{ allVisibleSelected ? '取消全选' : '全选本页' }}</span>
+      </button>
       <button
-        class="gallery-action-btn"
+        class="gallery-action-btn is-danger"
         type="button"
-        :class="{ 'is-active': selectionMode }"
-        @click="toggleSelectionMode"
-      >{{ selectionMode ? '退出管理' : '管理照片' }}</button>
-      <template v-if="selectionMode">
-        <button class="gallery-action-btn" type="button" @click="selectAllVisible">
-          {{ allVisibleSelected ? '取消全选' : '全选本页' }}
-        </button>
-        <button
-          class="gallery-action-btn is-danger"
-          type="button"
-          :disabled="!selectedCount || deleting"
-          @click="bulkDeleteSelected"
-        >删除选中（{{ selectedCount }}）</button>
-      </template>
+        :disabled="!selectedCount || deleting"
+        @click="bulkDeleteSelected"
+      >
+        <GalleryIcon name="trash" />
+        <span>删除选中（{{ selectedCount }}）</span>
+      </button>
     </div>
 
     <p v-if="actionError" class="gallery-error">{{ actionError }}</p>
@@ -606,7 +642,7 @@ onBeforeUnmount(() => {
           :aria-label="`编辑照片 ${photo.filename}`"
           title="编辑照片信息"
           @click.stop="openEditPhoto(photo)"
-        >✏️</button>
+        ><GalleryIcon name="pencil" /></button>
         <img :src="photo.thumbnail_url || photo.url" :alt="photo.description || `照片 ${i + 1}`" loading="lazy" />
         <div class="photo-info" v-if="photo.description || photo.created_at || photo.album_category">
           <button
@@ -662,23 +698,35 @@ onBeforeUnmount(() => {
             class="lightbox-download"
             :href="downloadUrl(photos[currentIndex].filename)"
             download
-          >⬇️ 下载原图</a>
+          >
+            <GalleryIcon name="download" />
+            <span>下载原图</span>
+          </a>
           <button
             v-if="photoDay(photos[currentIndex]?.created_at)"
             class="lightbox-day"
             @click.stop="goPhotoDay(photos[currentIndex])"
-          >📅 这一天</button>
+          >
+            <GalleryIcon name="calendar" />
+            <span>这一天</span>
+          </button>
           <button
             v-if="photos[currentIndex]"
             class="lightbox-edit"
             @click.stop="openEditPhoto(photos[currentIndex])"
-          >✏️ 编辑</button>
+          >
+            <GalleryIcon name="pencil" />
+            <span>编辑</span>
+          </button>
           <button
             v-if="photos[currentIndex]"
             class="lightbox-delete"
             :disabled="deleting"
             @click.stop="handleDelete"
-          >🗑️ {{ deleting ? '删除中...' : '删除' }}</button>
+          >
+            <GalleryIcon name="trash" />
+            <span>{{ deleting ? '删除中...' : '删除' }}</span>
+          </button>
         </div>
       </div>
     </Teleport>
@@ -880,6 +928,12 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.gallery-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .gallery-toolbar,
 .manage-bar {
   max-width: 1400px;
@@ -899,40 +953,104 @@ onBeforeUnmount(() => {
   margin-top: 10px;
 }
 
-.gallery-search,
-.album-select {
+.gallery-search-shell,
+.gallery-select-shell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   min-height: var(--touch-min);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--text-primary);
   padding: 0 12px;
-  font: inherit;
-  outline: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.065);
+  color: var(--text-secondary);
 }
 
-.gallery-search {
+.gallery-search-shell {
+  min-width: 0;
   flex: 1 1 240px;
   max-width: 420px;
 }
 
-.album-select {
-  min-width: 150px;
+.gallery-search-shell .gallery-icon,
+.gallery-select-shell .gallery-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
 }
 
-.gallery-search:focus,
-.album-select:focus {
+.gallery-search {
+  min-width: 0;
+  flex: 1;
+  min-height: var(--touch-min);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  outline: none;
+}
+
+.gallery-search::placeholder {
+  color: var(--text-secondary);
+}
+
+.gallery-select-shell {
+  position: relative;
+  min-width: 144px;
+}
+
+.gallery-select-shell .gallery-icon {
+  position: absolute;
+  right: 11px;
+  pointer-events: none;
+}
+
+.gallery-select {
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: 0 26px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  appearance: none;
+}
+
+.gallery-select option {
+  color: #1a1022;
+}
+
+.gallery-search-shell:focus-within,
+.gallery-select-shell:focus-within {
   border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(255, 107, 157, 0.13);
 }
 
-.gallery-action-btn.is-active {
-  background: rgba(255, 107, 157, 0.22);
-  border-color: rgba(255, 107, 157, 0.5);
+.gallery-clear-btn {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.gallery-action-btn.is-danger {
-  color: #fecdd3;
-  border-color: rgba(251, 113, 133, 0.35);
+.gallery-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.manage-summary {
+  padding: 0 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .gallery {
@@ -989,16 +1107,23 @@ onBeforeUnmount(() => {
   top: 8px;
   right: 8px;
   z-index: 2;
-  width: 38px;
-  height: 38px;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: rgba(10, 6, 15, 0.58);
   color: #fff;
-  font-size: 16px;
   cursor: pointer;
   opacity: 0;
+  backdrop-filter: blur(12px);
   transition: opacity 0.2s, background 0.2s;
+}
+
+.photo-edit-btn .gallery-icon {
+  width: 18px;
+  height: 18px;
 }
 
 .gallery-item:hover .photo-edit-btn,
@@ -1007,7 +1132,13 @@ onBeforeUnmount(() => {
 }
 
 .photo-edit-btn:hover {
-  background: rgba(255, 107, 157, 0.85);
+  border-color: rgba(255, 107, 157, 0.5);
+  background: rgba(255, 107, 157, 0.7);
+}
+
+.photo-edit-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .gallery-item:hover {
@@ -1182,59 +1313,70 @@ onBeforeUnmount(() => {
 }
 
 .lightbox-counter {
-  padding: 6px 16px; border-radius: 20px;
-  background: rgba(0, 0, 0, 0.5); font-size: 13px; color: rgba(255, 255, 255, 0.8);
+  padding: 6px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.82);
 }
-
-.lightbox-delete {
-  min-height: 44px; padding: 6px 16px; border-radius: 20px;
-  background: rgba(220, 50, 50, 0.7); border: none;
-  color: #fff; font-size: 13px; cursor: pointer;
-  transition: all 0.2s; white-space: nowrap;
-}
-
-.lightbox-delete:hover:not(:disabled) { background: rgba(220, 50, 50, 0.9); }
-.lightbox-delete:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .lightbox-download,
-.lightbox-edit {
+.lightbox-edit,
+.lightbox-day,
+.lightbox-delete {
   min-height: 44px;
-  padding: 6px 16px;
-  border-radius: 20px;
-  border: none;
+  padding: 6px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
   color: #fff;
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  gap: 6px;
   white-space: nowrap;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
 }
 
-.lightbox-download {
-  background: rgba(56, 189, 248, 0.28);
+.lightbox-download .gallery-icon,
+.lightbox-edit .gallery-icon,
+.lightbox-day .gallery-icon,
+.lightbox-delete .gallery-icon {
+  width: 16px;
+  height: 16px;
 }
 
-.lightbox-download:hover {
-  background: rgba(56, 189, 248, 0.45);
-}
-
-.lightbox-edit {
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.lightbox-edit:hover {
-  background: rgba(255, 255, 255, 0.28);
-}
-
+.lightbox-download,
+.lightbox-edit,
 .lightbox-day {
-  min-height: 44px; padding: 6px 16px; border-radius: 20px;
-  background: rgba(255, 255, 255, 0.16); border: none;
-  color: #fff; font-size: 13px; cursor: pointer;
-  transition: all 0.2s; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.1);
 }
 
-.lightbox-day:hover { background: rgba(255, 255, 255, 0.28); }
+.lightbox-download:hover,
+.lightbox-edit:hover,
+.lightbox-day:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.lightbox-delete {
+  border-color: rgba(251, 113, 133, 0.34);
+  background: rgba(251, 113, 133, 0.14);
+  color: #ffd4dc;
+}
+
+.lightbox-delete:hover:not(:disabled) {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(251, 113, 133, 0.24);
+}
+
+.lightbox-delete:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .pagination {
   display: flex;
@@ -1293,21 +1435,74 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1100px) { .gallery { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 720px) { .gallery { grid-template-columns: repeat(2, 1fr); gap: 10px; } }
-/* ===== 上传/导入按钮 ===== */
+/* ===== 通用相册按钮 ===== */
 .gallery-action-btn {
-  padding: 6px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.075);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.2s, border-color 0.2s, transform 0.2s;
   white-space: nowrap;
 }
 
-.gallery-action-btn:hover { background: rgba(255, 255, 255, 0.2); }
-.gallery-action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.gallery-action-btn .gallery-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.gallery-action-btn:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.gallery-action-btn.is-primary {
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--primary), var(--secondary));
+  box-shadow: 0 8px 18px rgba(255, 107, 157, 0.26);
+}
+
+.gallery-action-btn.is-primary:hover {
+  filter: brightness(1.08);
+}
+
+.gallery-action-btn.is-icon {
+  width: 40px;
+  min-width: 40px;
+  padding: 0;
+}
+
+.gallery-action-btn.is-active {
+  border-color: rgba(255, 107, 157, 0.5);
+  background: rgba(255, 107, 157, 0.22);
+  color: #fff;
+}
+
+.gallery-action-btn.is-danger {
+  border-color: rgba(251, 113, 133, 0.34);
+  background: rgba(251, 113, 133, 0.13);
+  color: #ffd4dc;
+}
+
+.gallery-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.gallery-action-btn:focus-visible,
+.gallery-clear-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 
 @media (max-width: 720px) {
   .gallery-error { font-size: 13px; }
@@ -1315,18 +1510,29 @@ onBeforeUnmount(() => {
   .manage-bar {
     gap: 6px;
   }
-  .gallery-search {
+  .gallery-search-shell {
     flex-basis: 100%;
     max-width: none;
   }
-  .album-select {
+  .gallery-select-shell {
     flex: 1;
     min-width: 0;
+  }
+  .gallery-action-label {
+    display: none;
+  }
+  .gallery-action-btn {
+    min-height: var(--touch-min);
+  }
+  .gallery-action-btn.has-label,
+  .gallery-action-btn.is-icon {
+    width: var(--touch-min);
+    min-width: var(--touch-min);
+    padding: 0;
   }
   .gallery-notice { font-size: 13px; }
   .gallery-item { border-radius: 12px; }
   .lock-card { padding: 36px 20px 28px; }
-  .gallery-action-btn { padding: 8px 10px; font-size: 12px; min-height: var(--touch-min); }
   .photo-edit-btn { opacity: 0.75; }
   .photo-count { display: none; }
   .empty-state { padding: var(--page-pad-top) 24px var(--page-pad-bottom); }
