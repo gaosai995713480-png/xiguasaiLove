@@ -41,6 +41,7 @@ const editForm = reactive({
   description: '',
   album_category: 'default',
 })
+const UPLOAD_RECONCILE_NAME_LIMIT = 200
 const UPLOAD_RECONCILE_QUERY_TIMEOUT_MS = 5_000
 let uploadNoticeSeq = 0
 
@@ -315,7 +316,7 @@ function handleUploadNoticeAction(id) {
 
 async function loadUploadBaseline() {
   try {
-    const payload = await listRecentPhotos()
+    const payload = await listRecentPhotoNames()
     return photoNamesFromPayload(payload)
   } catch (error) {
     console.warn('建立上传对账基线失败，异常时将提示手动刷新相册', error)
@@ -323,11 +324,9 @@ async function loadUploadBaseline() {
   }
 }
 
-function listRecentPhotos() {
-  return photoApi.page({
-    page: 1,
-    page_size: 100,
-    sort: 'time_desc',
+function listRecentPhotoNames() {
+  return photoApi.names({
+    limit: UPLOAD_RECONCILE_NAME_LIMIT,
   }, {
     timeoutMs: UPLOAD_RECONCILE_QUERY_TIMEOUT_MS,
     timeoutMessage: '核对上传结果超时',
@@ -383,7 +382,7 @@ async function handleUpload(e) {
           const confirmed = await confirmUploadedPhoto({
             uploadName,
             knownNames: knownPhotoNames,
-            listPhotos: listRecentPhotos,
+            listPhotos: listRecentPhotoNames,
           })
           if (confirmed) {
             uploadedCount += 1

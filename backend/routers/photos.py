@@ -2,6 +2,7 @@
 import mimetypes
 import io
 import logging
+import os
 import threading
 import zipfile
 from datetime import datetime
@@ -362,6 +363,75 @@ def list_photos_managed(
         "page_size": page_size,
         "albums": albums,
     }
+
+
+@router.get("/photos/names")
+def list_photo_names(limit: int = 200, _=Depends(require_gallery_access)):
+    """上传结果对账专用：只返回文件名，不生成 OSS 签名 URL。"""
+    limit = max(1, min(int(limit or 200), 500))
+    names: dict[str, str] = {}
+    seen: set[str] = set()
+
+    def add_name(filename: str, created_at: str) -> None:
+        name = str(filename or "").strip()
+        key = _name_key(name)
+        if not name or not is_image_filename(name) or key in seen:
+            return
+        seen.add(key)
+        names[name] = created_at
+
+    db_read_failed = False
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT filename, created_at FROM love_photos "
+                    "ORDER BY created_at DESC, id DESC LIMIT %s",
+                    (limit,),
+                )
+                rows = cursor.fetchall() or []
+        for row in rows:
+            created_at = _format_created_at(row[1] if len(row) > 1 else "")
+            add_name(str(row[0] or ""), created_at)
+    except Exception:
+        db_read_failed = True
+        logger.warning("读取相册文件名失败，使用本地照片降级", exc_info=True)
+
+    local_storage_mode = db_read_failed
+    if not local_storage_mode:
+        try:
+            local_storage_mode = get_oss_bucket() is None
+        except Exception:
+            logger.warning("读取 OSS 配置失败，按本地相册降级", exc_info=True)
+            local_storage_mode = True
+
+    photos_dir = settings.photos_dir
+    if local_storage_mode and photos_dir.exists():
+        try:
+            with os.scandir(photos_dir) as entries:
+                for entry in entries:
+                    if _name_key(entry.name) in seen:
+                        continue
+                    if not is_image_filename(entry.name):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        created_at = _format_created_at(
+                            datetime.fromtimestamp(entry.stat().st_mtime)
+                        )
+                    except OSError:
+                        continue
+                    add_name(entry.name, created_at)
+        except OSError:
+            logger.warning("扫描本地相册文件名失败", exc_info=True)
+
+    ordered = sorted(
+        names.items(),
+        key=lambda pair: (pair[1], photo_sort_key(Path(pair[0]))),
+        reverse=True,
+    )
+    return {"items": [filename for filename, _ in ordered[:limit]]}
 
 
 @router.get("/photos/download/{file_name:path}")

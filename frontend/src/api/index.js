@@ -341,6 +341,8 @@ export const photoApi = {
   },
   page: (params = {}, options = {}) =>
     get(`/photos/list${toQuery(params)}`, options),
+  names: (params = {}, options = {}) =>
+    get(`/photos/names${toQuery(params)}`, options),
   upload: (file, fileName) => uploadFile(
     '/photos/upload-file',
     file,

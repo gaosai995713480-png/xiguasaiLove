@@ -102,7 +102,10 @@ export function findUploadedPhoto(payload, uploadName, knownNames) {
     : Array.isArray(payload?.items)
       ? payload.items
       : []
-  return items.find((item) => (
+  const normalizedItems = items.map((item) => (
+    typeof item === 'string' ? { filename: item } : item
+  ))
+  return normalizedItems.find((item) => (
     item?.filename
     && !isKnownPhoto(knownNames, item.filename)
     && matchesUploadedName(item.filename, uploadName)

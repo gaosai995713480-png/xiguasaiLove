@@ -146,12 +146,12 @@ describe('photoApi', () => {
     expect(url).toBe('/photos/list?page=2&page_size=24&album=%E6%97%85%E8%A1%8C&q=%E6%B5%B7%E8%BE%B9&sort=time_asc')
   })
 
-  it('对账分页查询会超时退出，且不额外弹出网络错误提示', async () => {
+  it('文件名对账查询走轻量接口，超时退出且不额外弹网络错误', async () => {
     vi.useFakeTimers()
     mockFetch.mockReturnValueOnce(new Promise(() => {}))
 
-    const pending = photoApi.page(
-      { page: 1, page_size: 100, sort: 'time_desc' },
+    const pending = photoApi.names(
+      { limit: 200 },
       {
         timeoutMs: 5_000,
         timeoutMessage: '核对上传结果超时',
@@ -164,6 +164,7 @@ describe('photoApi', () => {
     expect(error.isTimeout).toBe(true)
     expect(error.message).toBe('核对上传结果超时')
     expect(mockToastError).not.toHaveBeenCalled()
+    expect(mockFetch.mock.calls[0][0]).toBe('/photos/names?limit=200')
   })
 
   it('更新照片元数据使用编码后的文件名和 PUT', async () => {

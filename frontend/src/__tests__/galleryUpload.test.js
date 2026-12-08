@@ -25,6 +25,16 @@ describe('gallery upload reconciliation', () => {
     )?.filename).toBe('photo_2.jpg')
   })
 
+  it('支持轻量文件名接口返回的 items 字符串数组', () => {
+    const found = findUploadedPhoto(
+      { items: ['sample.jpg', 'mobile_2.jpg'] },
+      'mobile.jpg',
+      photoNamesFromPayload(['sample.jpg']),
+    )
+
+    expect(found?.filename).toBe('mobile_2.jpg')
+  })
+
   it('不会把上传前已有的同名照片当成本次上传', () => {
     const knownNames = photoNamesFromPayload([
       { filename: 'photo.jpg' },

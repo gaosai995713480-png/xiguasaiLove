@@ -141,8 +141,9 @@ class FakeBucket:
 
 
 class ManageCursor:
-    def __init__(self, db_rows=None, existing=False):
+    def __init__(self, db_rows=None, existing=False, name_rows=None):
         self.db_rows = list(db_rows or [])
+        self.name_rows = list(name_rows or [])
         self.existing = existing
         self.executed = []
         self.updated = []
@@ -161,6 +162,12 @@ class ManageCursor:
             "FROM love_photos"
         ):
             self._fetchall = self.db_rows
+            return
+        if normalized.startswith(
+            "SELECT filename, created_at FROM love_photos "
+            "ORDER BY created_at DESC, id DESC"
+        ):
+            self._fetchall = self.name_rows
             return
         if normalized.startswith("SELECT id FROM love_photos WHERE filename"):
             self._fetchone = (1,) if self.existing else None
@@ -678,6 +685,95 @@ def test_photos_list_merges_db_and_local_files_and_paginates(monkeypatch):
     filtered_data = filtered.json()
     assert filtered_data["total"] == 1
     assert filtered_data["items"][0]["filename"] == "db.jpg"
+
+
+def test_photo_names_endpoint_is_lightweight_and_returns_recent_names(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    local_new = photos_dir / "local_new.jpg"
+    local_old = photos_dir / "local_old.jpg"
+    db_duplicate = photos_dir / "db.jpg"
+    local_new.write_bytes(b"new")
+    local_old.write_bytes(b"old")
+    db_duplicate.write_bytes(b"db duplicate")
+    os.utime(
+        local_new,
+        (
+            datetime(2026, 1, 3, 12, 0, 0).timestamp(),
+            datetime(2026, 1, 3, 12, 0, 0).timestamp(),
+        ),
+    )
+    os.utime(
+        local_old,
+        (
+            datetime(2025, 12, 29, 12, 0, 0).timestamp(),
+            datetime(2025, 12, 29, 12, 0, 0).timestamp(),
+        ),
+    )
+    cursor = ManageCursor(name_rows=[
+        ("db.jpg", datetime(2026, 1, 2, 12, 0, 0)),
+        ("db_old.jpg", datetime(2026, 1, 1, 12, 0, 0)),
+    ])
+    use_manage_db(monkeypatch, cursor)
+    monkeypatch.setattr(photos_router, "get_oss_bucket", lambda: None)
+
+    login_as("visitor")
+    locked = client.get("/photos/names?limit=3")
+    assert locked.status_code == 403
+
+    unlock_gallery(monkeypatch)
+    response = client.get("/photos/names?limit=3")
+
+    assert response.status_code == 200
+    assert cursor.executed == [
+        (
+            "SELECT filename, created_at FROM love_photos "
+            "ORDER BY created_at DESC, id DESC LIMIT %s",
+            (3,),
+        ),
+    ]
+    assert response.json() == {
+        "items": ["local_new.jpg", "db.jpg", "db_old.jpg"],
+    }
+
+
+def test_photo_names_skips_local_scan_when_oss_is_enabled(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    (photos_dir / "local_only.jpg").write_bytes(b"local")
+    cursor = ManageCursor(name_rows=[
+        ("db.jpg", datetime(2026, 1, 2, 12, 0, 0)),
+    ])
+    use_manage_db(monkeypatch, cursor)
+    monkeypatch.setattr(photos_router, "get_oss_bucket", lambda: object())
+
+    unlock_gallery(monkeypatch)
+    response = client.get("/photos/names?limit=10")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": ["db.jpg"]}
+
+
+def test_photo_names_falls_back_to_local_when_db_read_fails(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    local_photo = photos_dir / "local_fallback.jpg"
+    local_photo.write_bytes(b"local")
+
+    def broken_get_db():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(photos_router, "get_db", broken_get_db)
+    monkeypatch.setattr(photos_router, "get_oss_bucket", lambda: object())
+
+    unlock_gallery(monkeypatch)
+    response = client.get("/photos/names?limit=10")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": ["local_fallback.jpg"]}
 
 
 def test_update_photo_metadata_requires_gallery_unlock_and_upserts_local(monkeypatch):
