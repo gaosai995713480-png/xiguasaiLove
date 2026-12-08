@@ -21,10 +21,58 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   sessionStorage.clear()
 })
 
 describe('photoApi', () => {
+  it('上传直接发送 File 请求体，不再先读取 ArrayBuffer', async () => {
+    const file = new File(['image'], 'sample.jpg', { type: 'image/jpeg' })
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ ok: true, saved: 1 }),
+    })
+
+    await photoApi.upload(file, file.name)
+
+    const [, options] = mockFetch.mock.calls[0]
+    expect(options.body).toBe(file)
+    expect(options.signal).toBeDefined()
+  })
+
+  it('上传请求一直不返回时会超时并标记结果未确认', async () => {
+    vi.useFakeTimers()
+    const file = new File(['image'], 'sample.jpg', { type: 'image/jpeg' })
+    mockFetch.mockReturnValueOnce(new Promise(() => {}))
+
+    const pending = photoApi.upload(file, file.name).catch(error => error)
+    await vi.advanceTimersByTimeAsync(120_001)
+    const error = await pending
+
+    expect(error.isTimeout).toBe(true)
+    expect(error.isUploadUncertain).toBe(true)
+    expect(error.message).toContain('上传请求超时')
+  })
+
+  it('响应 200 但响应体一直不返回时也会超时结束', async () => {
+    vi.useFakeTimers()
+    const file = new File(['image'], 'sample.jpg', { type: 'image/jpeg' })
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => new Promise(() => {}),
+    })
+
+    const pending = photoApi.upload(file, file.name).catch(error => error)
+    await vi.advanceTimersByTimeAsync(20_001)
+    const error = await pending
+
+    expect(error.isTimeout).toBe(true)
+    expect(error.isUploadUncertain).toBe(true)
+    expect(error.message).toContain('上传结果确认超时')
+  })
+
   it('上传失败时提示后端错误并抛出异常', async () => {
     const file = new File(['bad'], 'bad.txt', { type: 'text/plain' })
     mockFetch.mockResolvedValueOnce({

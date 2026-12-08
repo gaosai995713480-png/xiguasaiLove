@@ -7,16 +7,66 @@
 import { useToast } from '../composables/useToast'
 
 const BASE = ''
+const UPLOAD_REQUEST_TIMEOUT_MS = 120_000
+const UPLOAD_RESPONSE_TIMEOUT_MS = 20_000
+const IMPORT_REQUEST_TIMEOUT_MS = 180_000
+const IMPORT_RESPONSE_TIMEOUT_MS = 30_000
+
+function createTimeoutError(message) {
+  const error = new Error(message)
+  error.isTimeout = true
+  error.isUploadUncertain = true
+  return error
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer = null
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(createTimeoutError(message)), timeoutMs)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
 
 export async function fetchWithAuth(url, options = {}) {
-  const res = await fetch(`${BASE}${url}`, options)
-  if (res.status === 401) {
-    if (typeof window !== 'undefined') window.location.replace('/login')
-    const error = new Error('unauthorized')
-    error.isUnauthorized = true
-    throw error
+  const {
+    timeoutMs = 0,
+    timeoutMessage = '请求超时，请稍后重试',
+    ...fetchOptions
+  } = options
+  const controller = timeoutMs > 0 ? new AbortController() : null
+  let timeoutId = null
+  let timedOut = false
+  let timeoutPromise = null
+  if (controller) {
+    fetchOptions.signal = controller.signal
+    timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+        reject(createTimeoutError(timeoutMessage))
+      }, timeoutMs)
+    })
   }
-  return res
+
+  try {
+    const res = await (controller
+      ? Promise.race([fetch(`${BASE}${url}`, fetchOptions), timeoutPromise])
+      : fetch(`${BASE}${url}`, fetchOptions))
+    if (res.status === 401) {
+      if (typeof window !== 'undefined') window.location.replace('/login')
+      const error = new Error('unauthorized')
+      error.isUnauthorized = true
+      throw error
+    }
+    return res
+  } catch (error) {
+    if (timedOut) throw createTimeoutError(timeoutMessage)
+    throw error
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId)
+  }
 }
 
 async function request(url, options = {}) {
@@ -86,8 +136,15 @@ async function readJsonSafe(res) {
   return res.json().catch(() => ({}))
 }
 
-async function handlePhotoResponse(res) {
-  const data = await readJsonSafe(res)
+async function handlePhotoResponse(
+  res,
+  responseTimeoutMs = 0,
+  responseTimeoutMessage = '响应读取超时，请稍后重试',
+) {
+  const dataPromise = readJsonSafe(res)
+  const data = responseTimeoutMs > 0
+    ? await withTimeout(dataPromise, responseTimeoutMs, responseTimeoutMessage)
+    : await dataPromise
   if (res.status === 403) {
     const { error } = useToast()
     const message = data.detail || data.error || '权限不足'
@@ -105,13 +162,18 @@ async function handlePhotoResponse(res) {
 
 // 上传文件（非 JSON）
 async function uploadFile(url, file, fileName) {
-  const data = await file.arrayBuffer()
   const res = await fetchWithAuth(url, {
     method: 'POST',
     headers: { 'X-File-Name': encodeURIComponent(fileName) },
-    body: data,
+    body: file,
+    timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+    timeoutMessage: '上传请求超时，请刷新相册确认照片是否已保存',
   })
-  return handlePhotoResponse(res)
+  return handlePhotoResponse(
+    res,
+    UPLOAD_RESPONSE_TIMEOUT_MS,
+    '上传结果确认超时，请刷新相册确认照片是否已保存',
+  )
 }
 
 // ===== 各模块 API =====
@@ -245,12 +307,17 @@ export const photoApi = {
   page: (params = {}) => get(`/photos/list${toQuery(params)}`),
   upload: (file, fileName) => uploadFile('/photos/upload-file', file, fileName),
   importZip: async (file) => {
-    const data = await file.arrayBuffer()
     const res = await fetchWithAuth('/photos/import', {
       method: 'POST',
-      body: data,
+      body: file,
+      timeoutMs: IMPORT_REQUEST_TIMEOUT_MS,
+      timeoutMessage: '导入请求超时，请刷新相册确认照片是否已导入',
     })
-    return handlePhotoResponse(res)
+    return handlePhotoResponse(
+      res,
+      IMPORT_RESPONSE_TIMEOUT_MS,
+      '导入结果确认超时，请刷新相册确认照片是否已导入',
+    )
   },
   update: (filename, data) => put(`/photos/${encodeURIComponent(filename)}`, data),
   bulkDelete: (filenames) => post('/photos/bulk-delete', { filenames }),

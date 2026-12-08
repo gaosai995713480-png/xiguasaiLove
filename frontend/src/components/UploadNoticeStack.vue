@@ -79,7 +79,7 @@ const emit = defineEmits(['dismiss', 'action'])
 <style scoped>
 .upload-notice-region {
   position: fixed;
-  z-index: 80;
+  z-index: 120;
   top: calc(var(--topbar-actual-height) + 12px);
   left: 50%;
   transform: translateX(-50%);

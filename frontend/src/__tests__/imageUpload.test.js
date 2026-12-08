@@ -39,6 +39,7 @@ describe('imageUpload', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    vi.useRealTimers()
     if (originalToBlob) {
       Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
         configurable: true,
@@ -75,6 +76,23 @@ describe('imageUpload', () => {
     expect(converted.type).toBe('image/jpeg')
     expect(converted.lastModified).toBe(123)
     expect(URL.createObjectURL).toHaveBeenCalledWith(file)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:heic-preview')
+  })
+
+  it('HEIC 解码一直不回调时超时，不会无限等待', async () => {
+    vi.useFakeTimers()
+    class SilentImage {
+      set src(_value) {}
+    }
+    vi.stubGlobal('Image', SilentImage)
+    const file = new File(['heic'], 'IMG_0002.HEIC', { type: 'image/heic' })
+
+    const pending = normalizeImageForUpload(file, { maxDimension: 4096 })
+    const errorPromise = pending.catch(error => error)
+    await vi.advanceTimersByTimeAsync(30_001)
+    const error = await errorPromise
+
+    expect(error.message).toContain('HEIC 照片解码超时')
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:heic-preview')
   })
 })

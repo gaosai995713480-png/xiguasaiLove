@@ -100,6 +100,40 @@ describe('GalleryView', () => {
     expect(wrapper.text()).toContain('上传失败')
   })
 
+  it('上传结果未确认时结束上传状态并提示刷新相册', async () => {
+    mockUpload.mockRejectedValueOnce(Object.assign(
+      new Error('上传结果确认超时，请刷新相册确认照片是否已保存'),
+      { isTimeout: true, isUploadUncertain: true },
+    ))
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const uploadInput = wrapper.find('input[type="file"][multiple]')
+    Object.defineProperty(uploadInput.element, 'files', {
+      value: [new File(['image'], 'mobile.jpg', { type: 'image/jpeg' })],
+      configurable: true,
+    })
+    await uploadInput.trigger('change')
+    await flushPromises()
+
+    expect(wrapper.find('.upload-notice.is-progress').exists()).toBe(false)
+    expect(wrapper.find('.upload-notice').text()).toContain('上传结果未确认')
+    expect(wrapper.find('.upload-notice').text()).toContain('刷新相册确认')
+    expect(wrapper.find('.gallery-action-btn').text()).toContain('上传')
+  })
+
   it('批量上传部分成功时刷新已上传照片', async () => {
     mockUpload
       .mockResolvedValueOnce({ ok: true, saved: 1, name: 'ok.jpg' })

@@ -316,6 +316,7 @@ async function handleUpload(e) {
   uploadProgress.value = ''
   let uploadedCount = 0
   const failures = []
+  const uncertain = []
   const progressNoticeId = addUploadNotice({
     type: 'progress',
     title: `正在上传 0/${files.length} 张`,
@@ -328,15 +329,22 @@ async function handleUpload(e) {
       uploadProgress.value = `${index + 1}/${files.length}`
       updateUploadNotice(progressNoticeId, {
         title: `正在上传 ${index + 1}/${files.length} 张`,
-        detail: file.name,
+        detail: `正在处理 ${file.name}`,
         progress: Math.round((index / files.length) * 100),
       })
       try {
         const uploadFile = await normalizeImageForUpload(file)
+        updateUploadNotice(progressNoticeId, {
+          detail: `正在上传 ${uploadFile.name}`,
+        })
         await photoApi.upload(uploadFile, uploadFile.name)
         uploadedCount += 1
       } catch (error) {
-        failures.push(`${file.name}: ${error?.message || '上传失败'}`)
+        if (error?.isUploadUncertain) {
+          uncertain.push(`${file.name}: ${error.message || '上传结果未确认'}`)
+        } else {
+          failures.push(`${file.name}: ${error?.message || '上传失败'}`)
+        }
       }
       updateUploadNotice(progressNoticeId, {
         progress: Math.round(((index + 1) / files.length) * 100),
@@ -345,21 +353,34 @@ async function handleUpload(e) {
   }
   finally {
     dismissUploadNotice(progressNoticeId)
-    if (failures.length) {
-      actionError.value = failures.join('；')
+    if (failures.length || uncertain.length) {
+      actionError.value = [...failures, ...uncertain].join('；')
     }
     uploading.value = false
     uploadProgress.value = ''
     if (uploadInput.value) uploadInput.value.value = ''
   }
 
-  if (uploadedCount) {
+  if (uploadedCount || uncertain.length) {
+    const issueCount = failures.length + uncertain.length
+    let title = uploadedCount
+      ? `${uploadedCount} 张照片上传成功`
+      : '上传结果未确认'
+    if (uploadedCount && failures.length && uncertain.length) {
+      title = `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张，结果未确认 ${uncertain.length} 张`
+    } else if (uploadedCount && failures.length) {
+      title = `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
+    } else if (uploadedCount && uncertain.length) {
+      title = `上传完成：成功 ${uploadedCount} 张，结果未确认 ${uncertain.length} 张`
+    }
     addUploadNotice({
-      type: failures.length ? 'warning' : 'success',
-      title: failures.length
-        ? `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
-        : `${uploadedCount} 张照片上传成功`,
-      detail: failures.length ? failures[0] : '已加入相册',
+      type: issueCount ? 'warning' : 'success',
+      title,
+      detail: uncertain.length
+        ? '请刷新相册确认结果，确认后再重试'
+        : failures.length
+          ? failures[0]
+          : '已加入相册',
       progress: 100,
       progressLabel: '上传完成',
       actionLabel: '查看',
