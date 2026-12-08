@@ -7,8 +7,6 @@ const mockImportZip = vi.fn()
 const mockUpdate = vi.fn()
 const mockBulkDelete = vi.fn()
 const mockDelete = vi.fn()
-const mockToastSuccess = vi.fn()
-const mockToastError = vi.fn()
 const mockVerify = vi.fn()
 const mockPush = vi.fn()
 
@@ -31,13 +29,6 @@ vi.mock('../api/index.js', () => ({
 vi.mock('../stores/context', () => ({
   useContextStore: () => ({
     setPageState: vi.fn(),
-  }),
-}))
-
-vi.mock('../composables/useToast', () => ({
-  useToast: () => ({
-    success: mockToastSuccess,
-    error: mockToastError,
   }),
 }))
 
@@ -141,7 +132,7 @@ describe('GalleryView', () => {
     expect(mockList).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('第二张失败')
     expect(wrapper.text()).toContain('成功 2 张')
-    expect(mockToastSuccess).toHaveBeenCalledWith(expect.stringContaining('成功 2 张'), 4000)
+    expect(wrapper.find('.upload-notice').text()).toContain('上传完成：成功 2 张，失败 1 张')
   })
 
   it('ZIP 导入成功后展示明确提示', async () => {
@@ -169,10 +160,8 @@ describe('GalleryView', () => {
     await importInput.trigger('change')
     await flushPromises()
 
-    expect(mockToastSuccess).toHaveBeenCalledWith(
-      '导入完成：成功 2 张，跳过 1 个非图片文件',
-      4000,
-    )
+    expect(wrapper.find('.upload-notice').text()).toContain('导入完成：成功 2 张')
+    expect(wrapper.find('.upload-notice').text()).toContain('跳过 1 个非图片文件')
     expect(wrapper.text()).toContain('成功 2 张')
   })
 

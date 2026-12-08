@@ -3,14 +3,13 @@ import { computed, reactive, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
 import GlassModal from '../components/GlassModal.vue'
+import UploadNoticeStack from '../components/UploadNoticeStack.vue'
 import { photoApi, galleryApi } from '../api'
 import { useContextStore } from '../stores/context'
 import { photoDay } from '../utils/dayDate'
 import { normalizeImageForUpload } from '../utils/imageUpload'
-import { useToast } from '../composables/useToast'
 
 const contextStore = useContextStore()
-const { success: toastSuccess, error: toastError } = useToast()
 
 const router = useRouter()
 const photos = ref([])
@@ -29,12 +28,14 @@ const selectionMode = ref(false)
 const selectedFilenames = ref([])
 const uploading = ref(false)
 const uploadProgress = ref('')
+const uploadNotices = ref([])
 const editModalVisible = ref(false)
 const editingPhoto = ref(null)
 const editForm = reactive({
   description: '',
   album_category: 'default',
 })
+let uploadNoticeSeq = 0
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 const selectedCount = computed(() => selectedFilenames.value.length)
@@ -278,6 +279,33 @@ async function handleDelete() {
 const uploadInput = ref(null)
 const importInput = ref(null)
 
+function addUploadNotice(notice) {
+  const id = ++uploadNoticeSeq
+  if (uploadNotices.value.length >= 3) uploadNotices.value.shift()
+  uploadNotices.value.push({ id, ...notice })
+  return id
+}
+
+function updateUploadNotice(id, patch) {
+  const notice = uploadNotices.value.find(item => item.id === id)
+  if (notice) Object.assign(notice, patch)
+}
+
+function dismissUploadNotice(id) {
+  uploadNotices.value = uploadNotices.value.filter(item => item.id !== id)
+}
+
+function handleUploadNoticeAction(id) {
+  dismissUploadNotice(id)
+  sortOrder.value = 'time_desc'
+  page.value = 1
+  selectedFilenames.value = []
+  loadPhotos()
+  if (typeof window !== 'undefined') {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+}
+
 async function handleUpload(e) {
   const files = [...(e.target.files || [])]
   if (!files || !files.length) return
@@ -287,10 +315,21 @@ async function handleUpload(e) {
   uploadProgress.value = ''
   let uploadedCount = 0
   const failures = []
+  const progressNoticeId = addUploadNotice({
+    type: 'progress',
+    title: `正在上传 0/${files.length} 张`,
+    detail: files[0]?.name || '',
+    progress: 0,
+  })
   try {
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index]
       uploadProgress.value = `${index + 1}/${files.length}`
+      updateUploadNotice(progressNoticeId, {
+        title: `正在上传 ${index + 1}/${files.length} 张`,
+        detail: file.name,
+        progress: Math.round((index / files.length) * 100),
+      })
       try {
         const uploadFile = await normalizeImageForUpload(file)
         await photoApi.upload(uploadFile, uploadFile.name)
@@ -298,26 +337,42 @@ async function handleUpload(e) {
       } catch (error) {
         failures.push(`${file.name}: ${error?.message || '上传失败'}`)
       }
+      updateUploadNotice(progressNoticeId, {
+        progress: Math.round(((index + 1) / files.length) * 100),
+      })
     }
     if (uploadedCount) {
       page.value = 1
       await loadPhotos()
-      actionNotice.value = `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
-      toastSuccess(
-        failures.length
-          ? `照片上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
-          : `照片上传成功：${uploadedCount} 张`,
-        4000,
-      )
     }
   }
   finally {
+    dismissUploadNotice(progressNoticeId)
     if (failures.length) {
       actionError.value = failures.join('；')
     }
     uploading.value = false
     uploadProgress.value = ''
     if (uploadInput.value) uploadInput.value.value = ''
+  }
+
+  if (uploadedCount) {
+    addUploadNotice({
+      type: failures.length ? 'warning' : 'success',
+      title: failures.length
+        ? `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
+        : `${uploadedCount} 张照片上传成功`,
+      detail: failures.length ? failures[0] : '已加入相册',
+      progress: 100,
+      progressLabel: '上传完成',
+      actionLabel: '查看',
+    })
+  } else {
+    addUploadNotice({
+      type: 'error',
+      title: '照片上传失败',
+      detail: failures[0] || '请稍后重试',
+    })
   }
 }
 
@@ -326,24 +381,45 @@ async function handleImport(e) {
   if (!file) return
   uploading.value = true
   actionError.value = ''
+  const progressNoticeId = addUploadNotice({
+    type: 'progress',
+    title: '正在导入照片...',
+    detail: file.name,
+  })
   try {
     const result = await photoApi.importZip(file)
     const saved = Number(result?.saved) || 0
     const skipped = Number(result?.skipped) || 0
     page.value = 1
     await loadPhotos()
+    dismissUploadNotice(progressNoticeId)
     if (saved > 0) {
-      actionNotice.value = skipped
-        ? `导入完成：成功 ${saved} 张，跳过 ${skipped} 个非图片文件`
-        : `导入完成：成功 ${saved} 张照片`
-      toastSuccess(actionNotice.value, 4000)
+      addUploadNotice({
+        type: skipped ? 'warning' : 'success',
+        title: `导入完成：成功 ${saved} 张`,
+        detail: skipped ? `跳过 ${skipped} 个非图片文件` : '已加入相册',
+        progress: 100,
+        progressLabel: '导入完成',
+        actionLabel: '查看',
+      })
     } else {
-      toastError('ZIP 中没有可导入的图片')
+      addUploadNotice({
+        type: 'warning',
+        title: 'ZIP 中没有可导入的图片',
+        detail: skipped ? `已跳过 ${skipped} 个非图片文件` : '请检查压缩包内容',
+      })
     }
   } catch (e) {
+    dismissUploadNotice(progressNoticeId)
     actionError.value = e?.message || '导入失败'
+    addUploadNotice({
+      type: 'error',
+      title: '照片导入失败',
+      detail: e?.message || '请稍后重试',
+    })
   }
   finally {
+    dismissUploadNotice(progressNoticeId)
     uploading.value = false
     if (importInput.value) importInput.value.value = ''
   }
@@ -439,6 +515,12 @@ onBeforeUnmount(() => {
 
   <!-- 画廊主体 -->
   <template v-else>
+    <UploadNoticeStack
+      :notices="uploadNotices"
+      @dismiss="dismissUploadNotice"
+      @action="handleUploadNoticeAction"
+    />
+
     <TopBar title="💕 心动画廊" @back="router.push('/')">
       <input ref="uploadInput" type="file" accept="image/*,.heic,.heif" multiple hidden @change="handleUpload" />
       <input ref="importInput" type="file" accept=".zip" hidden @change="handleImport" />
