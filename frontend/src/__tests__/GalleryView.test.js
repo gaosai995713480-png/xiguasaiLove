@@ -96,15 +96,73 @@ describe('GalleryView', () => {
     await flushPromises()
 
     expect(mockUpload).toHaveBeenCalledTimes(1)
-    expect(mockList).toHaveBeenCalledTimes(1)
+    expect(mockList).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('上传失败')
   })
 
-  it('上传结果未确认时结束上传状态并提示刷新相册', async () => {
+  it.each([
+    '上传请求超时，请刷新相册确认照片是否已保存',
+    '上传结果确认超时，请刷新相册确认照片是否已保存',
+  ])('上传结果失联但服务器已保存时自动确认成功：%s', async (message) => {
+    mockList
+      .mockResolvedValueOnce([
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
+      ])
+      .mockResolvedValueOnce([
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
+      ])
+      .mockResolvedValueOnce([
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
+        { id: 2, filename: 'mobile.jpg', url: '/photos/mobile.jpg', description: '' },
+      ])
+    mockUpload.mockRejectedValueOnce(Object.assign(
+      new Error(message),
+      { isTimeout: true, isUploadUncertain: true },
+    ))
+
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const uploadInput = wrapper.find('input[type="file"][multiple]')
+    Object.defineProperty(uploadInput.element, 'files', {
+      value: [new File(['image'], 'mobile.jpg', { type: 'image/jpeg' })],
+      configurable: true,
+    })
+    await uploadInput.trigger('change')
+    await flushPromises()
+
+    expect(mockUpload).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.upload-notice.is-progress').exists()).toBe(false)
+    expect(wrapper.find('.upload-notice').text()).toContain('1 张照片上传成功')
+    expect(wrapper.find('.upload-notice').text()).toContain('已自动核对服务器')
+    expect(wrapper.find('.upload-notice').text()).not.toContain('上传结果未确认')
+    expect(wrapper.find('.gallery-action-btn').text()).toContain('上传')
+  })
+
+  it('自动核对仍未找到照片时保持结果未确认并提示刷新', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockList
+      .mockResolvedValueOnce([
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
+      ])
+      .mockRejectedValueOnce(new Error('基线读取失败'))
     mockUpload.mockRejectedValueOnce(Object.assign(
       new Error('上传结果确认超时，请刷新相册确认照片是否已保存'),
       { isTimeout: true, isUploadUncertain: true },
     ))
+
     const { default: GalleryView } = await import('../views/GalleryView.vue')
     const wrapper = mount(GalleryView, {
       global: {
@@ -130,8 +188,9 @@ describe('GalleryView', () => {
 
     expect(wrapper.find('.upload-notice.is-progress').exists()).toBe(false)
     expect(wrapper.find('.upload-notice').text()).toContain('上传结果未确认')
-    expect(wrapper.find('.upload-notice').text()).toContain('刷新相册确认')
+    expect(wrapper.find('.upload-notice').text()).toContain('请刷新相册确认后再重试')
     expect(wrapper.find('.gallery-action-btn').text()).toContain('上传')
+    warn.mockRestore()
   })
 
   it('批量上传部分成功时刷新已上传照片', async () => {
@@ -169,7 +228,7 @@ describe('GalleryView', () => {
     await flushPromises()
 
     expect(mockUpload).toHaveBeenCalledTimes(3)
-    expect(mockList).toHaveBeenCalledTimes(2)
+    expect(mockList).toHaveBeenCalledTimes(3)
     expect(wrapper.text()).toContain('第二张失败')
     expect(wrapper.text()).toContain('成功 2 张')
     expect(wrapper.find('.upload-notice').text()).toContain('上传完成：成功 2 张，失败 1 张')
@@ -178,6 +237,9 @@ describe('GalleryView', () => {
   it('列表刷新卡住时也不会让上传状态一直停留', async () => {
     const refresh = deferred()
     mockList
+      .mockResolvedValueOnce([
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
+      ])
       .mockResolvedValueOnce([
         { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '' },
       ])

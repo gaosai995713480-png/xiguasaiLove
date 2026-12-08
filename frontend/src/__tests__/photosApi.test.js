@@ -55,6 +55,16 @@ describe('photoApi', () => {
     expect(error.message).toContain('上传请求超时')
   })
 
+  it('上传网络中断时标记结果未确认，供前端向服务器核对', async () => {
+    const file = new File(['image'], 'sample.jpg', { type: 'image/jpeg' })
+    mockFetch.mockRejectedValueOnce(new TypeError('Load failed'))
+
+    const error = await photoApi.upload(file, file.name).catch(uploadError => uploadError)
+
+    expect(error.isUploadUncertain).toBe(true)
+    expect(error.message).toContain('正在核对照片是否已保存')
+  })
+
   it('响应 200 但响应体一直不返回时也会超时结束', async () => {
     vi.useFakeTimers()
     const file = new File(['image'], 'sample.jpg', { type: 'image/jpeg' })
@@ -71,6 +81,20 @@ describe('photoApi', () => {
     expect(error.isTimeout).toBe(true)
     expect(error.isUploadUncertain).toBe(true)
     expect(error.message).toContain('上传结果确认超时')
+  })
+
+  it('响应 200 但响应体无法解析时不会伪报成功', async () => {
+    const file = new File(['image'], 'sample.jpg', { type: 'image/jpeg' })
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.reject(new SyntaxError('unexpected end of JSON input')),
+    })
+
+    const error = await photoApi.upload(file, file.name).catch(uploadError => uploadError)
+
+    expect(error.isUploadUncertain).toBe(true)
+    expect(error.message).toContain('上传结果无法读取')
   })
 
   it('上传失败时提示后端错误并抛出异常', async () => {
@@ -120,6 +144,26 @@ describe('photoApi', () => {
 
     const [url] = mockFetch.mock.calls[0]
     expect(url).toBe('/photos/list?page=2&page_size=24&album=%E6%97%85%E8%A1%8C&q=%E6%B5%B7%E8%BE%B9&sort=time_asc')
+  })
+
+  it('对账分页查询会超时退出，且不额外弹出网络错误提示', async () => {
+    vi.useFakeTimers()
+    mockFetch.mockReturnValueOnce(new Promise(() => {}))
+
+    const pending = photoApi.page(
+      { page: 1, page_size: 100, sort: 'time_desc' },
+      {
+        timeoutMs: 5_000,
+        timeoutMessage: '核对上传结果超时',
+        suppressErrorToast: true,
+      },
+    ).catch(error => error)
+    await vi.advanceTimersByTimeAsync(5_001)
+    const error = await pending
+
+    expect(error.isTimeout).toBe(true)
+    expect(error.message).toBe('核对上传结果超时')
+    expect(mockToastError).not.toHaveBeenCalled()
   })
 
   it('更新照片元数据使用编码后的文件名和 PUT', async () => {

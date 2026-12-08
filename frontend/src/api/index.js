@@ -70,12 +70,16 @@ export async function fetchWithAuth(url, options = {}) {
 }
 
 async function request(url, options = {}) {
+  const {
+    suppressErrorToast = false,
+    ...requestOptions
+  } = options
   try {
     const res = await fetchWithAuth(url, {
-      ...options,
+      ...requestOptions,
       headers: {
         'Content-Type': 'application/json',
-        ...options.headers,
+        ...requestOptions.headers,
       },
     })
     if (!res.ok) {
@@ -98,7 +102,11 @@ async function request(url, options = {}) {
     }
     return res
   } catch (e) {
-    if (e.message !== 'unauthorized' && !e.isApiError) {
+    if (
+      !suppressErrorToast
+      && e.message !== 'unauthorized'
+      && !e.isApiError
+    ) {
       const { error } = useToast()
       error('网络错误，请检查连接')
     }
@@ -106,8 +114,8 @@ async function request(url, options = {}) {
   }
 }
 
-async function get(url) {
-  const res = await request(url)
+async function get(url, options = {}) {
+  const res = await request(url, options)
   return res.json()
 }
 
@@ -132,16 +140,17 @@ async function del(url) {
   return res.json()
 }
 
-async function readJsonSafe(res) {
-  return res.json().catch(() => ({}))
-}
-
 async function handlePhotoResponse(
   res,
   responseTimeoutMs = 0,
   responseTimeoutMessage = '响应读取超时，请稍后重试',
+  { requireJson = false } = {},
 ) {
-  const dataPromise = readJsonSafe(res)
+  let parseFailed = false
+  const dataPromise = res.json().catch(() => {
+    parseFailed = true
+    return {}
+  })
   const data = responseTimeoutMs > 0
     ? await withTimeout(dataPromise, responseTimeoutMs, responseTimeoutMessage)
     : await dataPromise
@@ -157,22 +166,48 @@ async function handlePhotoResponse(
     error(message)
     throw new Error(message)
   }
+  if (requireJson && parseFailed) {
+    const error = new Error('上传结果无法读取，请刷新相册确认照片是否已保存')
+    error.isUploadUncertain = true
+    throw error
+  }
   return data
 }
 
 // 上传文件（非 JSON）
-async function uploadFile(url, file, fileName) {
-  const res = await fetchWithAuth(url, {
-    method: 'POST',
-    headers: { 'X-File-Name': encodeURIComponent(fileName) },
-    body: file,
-    timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
-    timeoutMessage: '上传请求超时，请刷新相册确认照片是否已保存',
-  })
+async function uploadFile(
+  url,
+  file,
+  fileName,
+  { markNetworkErrorUncertain = false } = {},
+) {
+  let res
+  try {
+    res = await fetchWithAuth(url, {
+      method: 'POST',
+      headers: { 'X-File-Name': encodeURIComponent(fileName) },
+      body: file,
+      timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+      timeoutMessage: '上传请求超时，请刷新相册确认照片是否已保存',
+    })
+  } catch (error) {
+    if (
+      markNetworkErrorUncertain
+      && !error?.isTimeout
+      && !error?.isUnauthorized
+    ) {
+      const uncertainError = new Error('网络连接中断，正在核对照片是否已保存')
+      uncertainError.cause = error
+      uncertainError.isUploadUncertain = true
+      throw uncertainError
+    }
+    throw error
+  }
   return handlePhotoResponse(
     res,
     UPLOAD_RESPONSE_TIMEOUT_MS,
     '上传结果确认超时，请刷新相册确认照片是否已保存',
+    { requireJson: true },
   )
 }
 
@@ -304,8 +339,14 @@ export const photoApi = {
     const res = await fetchWithAuth('/photos.json')
     return handlePhotoResponse(res)
   },
-  page: (params = {}) => get(`/photos/list${toQuery(params)}`),
-  upload: (file, fileName) => uploadFile('/photos/upload-file', file, fileName),
+  page: (params = {}, options = {}) =>
+    get(`/photos/list${toQuery(params)}`, options),
+  upload: (file, fileName) => uploadFile(
+    '/photos/upload-file',
+    file,
+    fileName,
+    { markNetworkErrorUncertain: true },
+  ),
   importZip: async (file) => {
     const res = await fetchWithAuth('/photos/import', {
       method: 'POST',

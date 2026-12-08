@@ -8,6 +8,11 @@ import UploadNoticeStack from '../components/UploadNoticeStack.vue'
 import { photoApi, galleryApi } from '../api'
 import { useContextStore } from '../stores/context'
 import { photoDay } from '../utils/dayDate'
+import {
+  confirmUploadedPhoto,
+  photoNameKey,
+  photoNamesFromPayload,
+} from '../utils/galleryUpload'
 import { normalizeImageForUpload } from '../utils/imageUpload'
 
 const contextStore = useContextStore()
@@ -36,6 +41,7 @@ const editForm = reactive({
   description: '',
   album_category: 'default',
 })
+const UPLOAD_RECONCILE_QUERY_TIMEOUT_MS = 5_000
 let uploadNoticeSeq = 0
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
@@ -307,6 +313,28 @@ function handleUploadNoticeAction(id) {
   }
 }
 
+async function loadUploadBaseline() {
+  try {
+    const payload = await listRecentPhotos()
+    return photoNamesFromPayload(payload)
+  } catch (error) {
+    console.warn('建立上传对账基线失败，异常时将提示手动刷新相册', error)
+    return null
+  }
+}
+
+function listRecentPhotos() {
+  return photoApi.page({
+    page: 1,
+    page_size: 100,
+    sort: 'time_desc',
+  }, {
+    timeoutMs: UPLOAD_RECONCILE_QUERY_TIMEOUT_MS,
+    timeoutMessage: '核对上传结果超时',
+    suppressErrorToast: true,
+  })
+}
+
 async function handleUpload(e) {
   const files = [...(e.target.files || [])]
   if (!files || !files.length) return
@@ -315,14 +343,16 @@ async function handleUpload(e) {
   actionNotice.value = ''
   uploadProgress.value = ''
   let uploadedCount = 0
+  let reconciledCount = 0
   const failures = []
   const uncertain = []
   const progressNoticeId = addUploadNotice({
     type: 'progress',
-    title: `正在上传 0/${files.length} 张`,
-    detail: files[0]?.name || '',
+    title: `正在准备上传 ${files.length} 张`,
+    detail: '正在读取相册，用于核对上传结果',
     progress: 0,
   })
+  const knownPhotoNames = await loadUploadBaseline()
   try {
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index]
@@ -332,16 +362,36 @@ async function handleUpload(e) {
         detail: `正在处理 ${file.name}`,
         progress: Math.round((index / files.length) * 100),
       })
+      let uploadName = file.name
       try {
         const uploadFile = await normalizeImageForUpload(file)
+        uploadName = uploadFile.name
         updateUploadNotice(progressNoticeId, {
           detail: `正在上传 ${uploadFile.name}`,
         })
-        await photoApi.upload(uploadFile, uploadFile.name)
+        const result = await photoApi.upload(uploadFile, uploadFile.name)
         uploadedCount += 1
+        if (result?.name) {
+          knownPhotoNames?.add(photoNameKey(result.name))
+        }
       } catch (error) {
         if (error?.isUploadUncertain) {
-          uncertain.push(`${file.name}: ${error.message || '上传结果未确认'}`)
+          updateUploadNotice(progressNoticeId, {
+            title: `正在核对 ${index + 1}/${files.length} 张`,
+            detail: `服务器可能已保存 ${uploadName}，正在确认结果`,
+          })
+          const confirmed = await confirmUploadedPhoto({
+            uploadName,
+            knownNames: knownPhotoNames,
+            listPhotos: listRecentPhotos,
+          })
+          if (confirmed) {
+            uploadedCount += 1
+            reconciledCount += 1
+            knownPhotoNames?.add(photoNameKey(confirmed.filename))
+          } else {
+            uncertain.push(`${file.name}: ${error.message || '上传结果未确认'}`)
+          }
         } else {
           failures.push(`${file.name}: ${error?.message || '上传失败'}`)
         }
@@ -377,10 +427,12 @@ async function handleUpload(e) {
       type: issueCount ? 'warning' : 'success',
       title,
       detail: uncertain.length
-        ? '请刷新相册确认结果，确认后再重试'
+        ? '已自动核对服务器但暂未查到，请刷新相册确认后再重试'
         : failures.length
           ? failures[0]
-          : '已加入相册',
+          : reconciledCount
+            ? `已自动核对服务器，${reconciledCount} 张照片已保存`
+            : '已加入相册',
       progress: 100,
       progressLabel: '上传完成',
       actionLabel: '查看',
