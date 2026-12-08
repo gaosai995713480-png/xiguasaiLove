@@ -7,6 +7,8 @@ const mockImportZip = vi.fn()
 const mockUpdate = vi.fn()
 const mockBulkDelete = vi.fn()
 const mockDelete = vi.fn()
+const mockToastSuccess = vi.fn()
+const mockToastError = vi.fn()
 const mockVerify = vi.fn()
 const mockPush = vi.fn()
 
@@ -29,6 +31,13 @@ vi.mock('../api/index.js', () => ({
 vi.mock('../stores/context', () => ({
   useContextStore: () => ({
     setPageState: vi.fn(),
+  }),
+}))
+
+vi.mock('../composables/useToast', () => ({
+  useToast: () => ({
+    success: mockToastSuccess,
+    error: mockToastError,
   }),
 }))
 
@@ -132,6 +141,68 @@ describe('GalleryView', () => {
     expect(mockList).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('第二张失败')
     expect(wrapper.text()).toContain('成功 2 张')
+    expect(mockToastSuccess).toHaveBeenCalledWith(expect.stringContaining('成功 2 张'), 4000)
+  })
+
+  it('ZIP 导入成功后展示明确提示', async () => {
+    mockImportZip.mockResolvedValue({ ok: true, saved: 2, skipped: 1 })
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const importInput = wrapper.find('input[accept=".zip"]')
+    Object.defineProperty(importInput.element, 'files', {
+      value: [new File(['zip'], 'photos.zip', { type: 'application/zip' })],
+      configurable: true,
+    })
+    await importInput.trigger('change')
+    await flushPromises()
+
+    expect(mockToastSuccess).toHaveBeenCalledWith(
+      '导入完成：成功 2 张，跳过 1 个非图片文件',
+      4000,
+    )
+    expect(wrapper.text()).toContain('成功 2 张')
+  })
+
+  it('默认按上传时间倒序，并支持切换排序', async () => {
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({
+      sort: 'time_desc',
+    }))
+
+    await wrapper.find('select[aria-label="照片排序"]').setValue('time_asc')
+    await wrapper.find('select[aria-label="照片排序"]').trigger('change')
+    await flushPromises()
+
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({
+      sort: 'time_asc',
+    }))
   })
 
   it('灯箱保留可滚动长说明，照片日期是可访问按钮', async () => {

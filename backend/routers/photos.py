@@ -318,6 +318,7 @@ def list_photos_managed(
     page_size: int = 24,
     album: str = "",
     q: str = "",
+    sort: str = "time_desc",
     _=Depends(require_gallery_access),
 ):
     page = max(1, int(page or 1))
@@ -340,7 +341,18 @@ def list_photos_managed(
             or keyword in str(item.get("description") or "").casefold()
         ]
 
-    items.sort(key=lambda item: photo_sort_key(Path(str(item["filename"]))))
+    if sort == "filename":
+        items.sort(key=lambda item: photo_sort_key(Path(str(item["filename"]))))
+    else:
+        if sort not in {"time_desc", "time_asc"}:
+            sort = "time_desc"
+        items.sort(
+            key=lambda item: (
+                str(item.get("created_at") or ""),
+                str(item.get("filename") or "").casefold(),
+            ),
+            reverse=sort == "time_desc",
+        )
     total = len(items)
     start = (page - 1) * page_size
     return {

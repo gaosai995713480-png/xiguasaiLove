@@ -7,8 +7,10 @@ import { photoApi, galleryApi } from '../api'
 import { useContextStore } from '../stores/context'
 import { photoDay } from '../utils/dayDate'
 import { normalizeImageForUpload } from '../utils/imageUpload'
+import { useToast } from '../composables/useToast'
 
 const contextStore = useContextStore()
+const { success: toastSuccess, error: toastError } = useToast()
 
 const router = useRouter()
 const photos = ref([])
@@ -22,6 +24,7 @@ const total = ref(0)
 const albums = ref([])
 const albumFilter = ref('')
 const searchKeyword = ref('')
+const sortOrder = ref('time_desc')
 const selectionMode = ref(false)
 const selectedFilenames = ref([])
 const uploading = ref(false)
@@ -111,6 +114,7 @@ async function loadPhotos({ resetPage = false } = {}) {
       page_size: pageSize.value,
       album: albumFilter.value,
       q: searchKeyword.value.trim(),
+      sort: sortOrder.value,
     })
     const data = normalizePhotoPayload(payload)
     photos.value = data.items
@@ -299,6 +303,12 @@ async function handleUpload(e) {
       page.value = 1
       await loadPhotos()
       actionNotice.value = `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
+      toastSuccess(
+        failures.length
+          ? `照片上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
+          : `照片上传成功：${uploadedCount} 张`,
+        4000,
+      )
     }
   }
   finally {
@@ -317,9 +327,19 @@ async function handleImport(e) {
   uploading.value = true
   actionError.value = ''
   try {
-    await photoApi.importZip(file)
+    const result = await photoApi.importZip(file)
+    const saved = Number(result?.saved) || 0
+    const skipped = Number(result?.skipped) || 0
     page.value = 1
     await loadPhotos()
+    if (saved > 0) {
+      actionNotice.value = skipped
+        ? `导入完成：成功 ${saved} 张，跳过 ${skipped} 个非图片文件`
+        : `导入完成：成功 ${saved} 张照片`
+      toastSuccess(actionNotice.value, 4000)
+    } else {
+      toastError('ZIP 中没有可导入的图片')
+    }
   } catch (e) {
     actionError.value = e?.message || '导入失败'
   }
@@ -447,6 +467,11 @@ onBeforeUnmount(() => {
         <option v-for="album in albums" :key="album.name" :value="album.name">
           {{ albumLabel(album.name) }}（{{ album.count }}）
         </option>
+      </select>
+      <select v-model="sortOrder" class="album-select" aria-label="照片排序" @change="applyFilters">
+        <option value="time_desc">最新上传</option>
+        <option value="time_asc">最早上传</option>
+        <option value="filename">文件名</option>
       </select>
       <button class="gallery-action-btn" type="button" @click="applyFilters">筛选</button>
       <button

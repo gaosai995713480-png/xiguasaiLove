@@ -626,8 +626,14 @@ def test_photos_list_merges_db_and_local_files_and_paginates(monkeypatch):
     isolate_photo_runtime(monkeypatch)
     photos_dir = settings.photos_dir
     photos_dir.mkdir(parents=True, exist_ok=True)
-    (photos_dir / "db.jpg").write_bytes(b"local duplicate")
-    (photos_dir / "local.jpg").write_bytes(b"local only")
+    db_duplicate = photos_dir / "db.jpg"
+    local_only = photos_dir / "local.jpg"
+    db_duplicate.write_bytes(b"local duplicate")
+    local_only.write_bytes(b"local only")
+    old_time = datetime(2025, 12, 31, 12, 0, 0).timestamp()
+    newer_time = datetime(2026, 1, 2, 12, 0, 0).timestamp()
+    os.utime(db_duplicate, (old_time, old_time))
+    os.utime(local_only, (newer_time, newer_time))
     cursor = ManageCursor(
         db_rows=[
             (
@@ -645,6 +651,7 @@ def test_photos_list_merges_db_and_local_files_and_paginates(monkeypatch):
 
     first = client.get("/photos/list?page=1&page_size=1")
     second = client.get("/photos/list?page=2&page_size=1")
+    ascending = client.get("/photos/list?sort=time_asc&page=1&page_size=1")
     filtered = client.get("/photos/list?album=%E6%97%85%E8%A1%8C&q=%E6%95%B0%E6%8D%AE")
 
     assert first.status_code == 200
@@ -652,17 +659,20 @@ def test_photos_list_merges_db_and_local_files_and_paginates(monkeypatch):
     assert first_data["total"] == 2
     assert first_data["page"] == 1
     assert first_data["page_size"] == 1
-    assert first_data["items"][0]["filename"] == "db.jpg"
-    assert first_data["items"][0]["description"] == "数据库说明"
-    assert first_data["items"][0]["album_category"] == "旅行"
+    assert first_data["items"][0]["filename"] == "local.jpg"
+    assert first_data["items"][0]["album_category"] == "default"
     assert first_data["albums"] == [
         {"name": "default", "count": 1},
         {"name": "旅行", "count": 1},
     ]
 
     assert second.status_code == 200
-    assert second.json()["items"][0]["filename"] == "local.jpg"
-    assert second.json()["items"][0]["album_category"] == "default"
+    assert second.json()["items"][0]["filename"] == "db.jpg"
+    assert second.json()["items"][0]["description"] == "数据库说明"
+    assert second.json()["items"][0]["album_category"] == "旅行"
+
+    assert ascending.status_code == 200
+    assert ascending.json()["items"][0]["filename"] == "db.jpg"
 
     assert filtered.status_code == 200
     filtered_data = filtered.json()

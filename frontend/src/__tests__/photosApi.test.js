@@ -62,10 +62,16 @@ describe('photoApi', () => {
       }),
     })
 
-    await photoApi.page({ page: 2, page_size: 24, album: '旅行', q: '海边' })
+    await photoApi.page({
+      page: 2,
+      page_size: 24,
+      album: '旅行',
+      q: '海边',
+      sort: 'time_asc',
+    })
 
     const [url] = mockFetch.mock.calls[0]
-    expect(url).toBe('/photos/list?page=2&page_size=24&album=%E6%97%85%E8%A1%8C&q=%E6%B5%B7%E8%BE%B9')
+    expect(url).toBe('/photos/list?page=2&page_size=24&album=%E6%97%85%E8%A1%8C&q=%E6%B5%B7%E8%BE%B9&sort=time_asc')
   })
 
   it('更新照片元数据使用编码后的文件名和 PUT', async () => {
