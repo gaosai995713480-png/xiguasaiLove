@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from ..config import settings
-from ..dependencies import require_gallery_access, require_role
+from ..dependencies import require_gallery_access
 from ..utils import is_image_filename, sanitize_upload_filename, photo_sort_key, aligned_expires
 from ..services.oss_storage import upload_to_oss_exclusive, get_oss_bucket, get_oss_domain
 from ..database import get_db
@@ -408,7 +408,7 @@ def get_photo(file_name: str, _=Depends(require_gallery_access)):
 def update_photo_metadata(
     file_name: str,
     body: dict,
-    _=Depends(require_role("admin")),
+    _=Depends(require_gallery_access),
 ):
     safe_name = _safe_photo_name(file_name)
     if not safe_name:
@@ -472,7 +472,7 @@ def update_photo_metadata(
 
 
 @router.post("/photos/upload-file")
-async def upload_photo(request: Request, _=Depends(require_role("admin"))):
+async def upload_photo(request: Request, _=Depends(require_gallery_access)):
     file_name = request.headers.get("X-File-Name", "").strip()
     file_name = unquote(file_name)
     safe_name = sanitize_upload_filename(file_name)
@@ -547,7 +547,7 @@ async def upload_photo(request: Request, _=Depends(require_role("admin"))):
 
 
 @router.post("/photos/import")
-async def import_photos(request: Request, _=Depends(require_role("admin"))):
+async def import_photos(request: Request, _=Depends(require_gallery_access)):
     archive_data = await _read_limited_body(request, MAX_ZIP_BYTES)
     if not archive_data:
         return JSONResponse({"error": "empty upload"}, status_code=400)
@@ -700,7 +700,7 @@ def _delete_photo_by_name(safe_name: str) -> tuple[bool, bool, str]:
 
 
 @router.post("/photos/bulk-delete")
-def bulk_delete_photos(body: dict, _=Depends(require_role("admin"))):
+def bulk_delete_photos(body: dict, _=Depends(require_gallery_access)):
     raw_names = body.get("filenames")
     if not isinstance(raw_names, list) or not raw_names:
         return JSONResponse({"error": "filenames is required"}, status_code=400)
@@ -743,7 +743,7 @@ def bulk_delete_photos(body: dict, _=Depends(require_role("admin"))):
 
 
 @router.delete("/photos/{file_name:path}")
-def delete_photo(file_name: str, _=Depends(require_role("admin"))):
+def delete_photo(file_name: str, _=Depends(require_gallery_access)):
     safe_name = _safe_photo_name(file_name)
     if not safe_name:
         return JSONResponse({"error": "invalid photo name"}, status_code=400)

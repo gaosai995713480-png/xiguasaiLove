@@ -4,12 +4,10 @@ import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
 import GlassModal from '../components/GlassModal.vue'
 import { photoApi, galleryApi } from '../api'
-import { useAuthStore } from '../stores/auth'
 import { useContextStore } from '../stores/context'
 import { photoDay } from '../utils/dayDate'
 import { normalizeImageForUpload } from '../utils/imageUpload'
 
-const authStore = useAuthStore()
 const contextStore = useContextStore()
 
 const router = useRouter()
@@ -332,7 +330,6 @@ async function handleImport(e) {
 }
 
 function openEditPhoto(photo) {
-  if (!authStore.isAdmin) return
   editingPhoto.value = photo
   editForm.description = photo.description || ''
   editForm.album_category = photo.album_category || 'default'
@@ -423,19 +420,17 @@ onBeforeUnmount(() => {
   <!-- 画廊主体 -->
   <template v-else>
     <TopBar title="💕 心动画廊" @back="router.push('/')">
-      <template v-if="authStore.isAdmin">
-        <input ref="uploadInput" type="file" accept="image/*,.heic,.heif" multiple hidden @change="handleUpload" />
-        <input ref="importInput" type="file" accept=".zip" hidden @change="handleImport" />
-        <button class="gallery-action-btn" :disabled="uploading" @click="uploadInput?.click()">
-          {{ uploading && uploadProgress ? `上传 ${uploadProgress}` : '📷 上传' }}
-        </button>
-        <button class="gallery-action-btn" :disabled="uploading" @click="importInput?.click()">📦 导入</button>
-      </template>
+      <input ref="uploadInput" type="file" accept="image/*,.heic,.heif" multiple hidden @change="handleUpload" />
+      <input ref="importInput" type="file" accept=".zip" hidden @change="handleImport" />
+      <button class="gallery-action-btn" :disabled="uploading" @click="uploadInput?.click()">
+        {{ uploading && uploadProgress ? `上传 ${uploadProgress}` : '📷 上传' }}
+      </button>
+      <button class="gallery-action-btn" :disabled="uploading" @click="importInput?.click()">📦 导入</button>
       <span class="photo-count">{{ total ? `共 ${total} 张` : '' }}</span>
     </TopBar>
 
-    <p v-if="authStore.isAdmin" class="upload-hint">
-      支持从手机相册多选；iPhone 的 HEIC 照片会自动转换为 JPG 后上传。
+    <p class="upload-hint">
+      解锁画廊后即可上传、编辑和删除照片；支持手机相册多选，iPhone HEIC 会自动转换为 JPG。
     </p>
 
     <div class="gallery-toolbar">
@@ -462,7 +457,7 @@ onBeforeUnmount(() => {
       >清除</button>
     </div>
 
-    <div v-if="authStore.isAdmin" class="manage-bar">
+    <div class="manage-bar">
       <button
         class="gallery-action-btn"
         type="button"
@@ -500,7 +495,7 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         >{{ selectedFilenames.includes(photo.filename) ? '✓' : '' }}</span>
         <button
-          v-if="authStore.isAdmin && !selectionMode"
+          v-if="!selectionMode"
           class="photo-edit-btn"
           type="button"
           :aria-label="`编辑照片 ${photo.filename}`"
@@ -569,12 +564,12 @@ onBeforeUnmount(() => {
             @click.stop="goPhotoDay(photos[currentIndex])"
           >📅 这一天</button>
           <button
-            v-if="authStore.isAdmin && photos[currentIndex]"
+            v-if="photos[currentIndex]"
             class="lightbox-edit"
             @click.stop="openEditPhoto(photos[currentIndex])"
           >✏️ 编辑</button>
           <button
-            v-if="authStore.isAdmin"
+            v-if="photos[currentIndex]"
             class="lightbox-delete"
             :disabled="deleting"
             @click.stop="handleDelete"

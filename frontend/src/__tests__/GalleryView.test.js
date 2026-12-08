@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { reactive } from 'vue'
 
 const mockList = vi.fn()
 const mockUpload = vi.fn()
@@ -10,7 +9,6 @@ const mockBulkDelete = vi.fn()
 const mockDelete = vi.fn()
 const mockVerify = vi.fn()
 const mockPush = vi.fn()
-const authState = reactive({ isAdmin: true })
 
 vi.mock('../api/index.js', () => ({
   photoApi: {
@@ -26,10 +24,6 @@ vi.mock('../api/index.js', () => ({
   galleryApi: {
     verify: (...args) => mockVerify(...args),
   },
-}))
-
-vi.mock('../stores/auth.js', () => ({
-  useAuthStore: () => authState,
 }))
 
 vi.mock('../stores/context', () => ({
@@ -49,7 +43,6 @@ const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 0))
 describe('GalleryView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    authState.isAdmin = true
     sessionStorage.clear()
     sessionStorage.setItem('gallery_unlocked', '1')
     vi.stubGlobal('confirm', vi.fn(() => true))
@@ -302,9 +295,7 @@ describe('GalleryView', () => {
     expect(mockBulkDelete).toHaveBeenCalledWith(['sample.jpg'])
   })
 
-  it('普通用户看不到照片管理、编辑和批量删除入口', async () => {
-    authState.isAdmin = false
-
+  it('画廊解锁后所有登录用户都能看到照片管理入口', async () => {
     const { default: GalleryView } = await import('../views/GalleryView.vue')
     const wrapper = mount(GalleryView, {
       global: {
@@ -320,6 +311,29 @@ describe('GalleryView', () => {
     })
     await flushPromises()
 
+    expect(wrapper.find('.manage-bar').exists()).toBe(true)
+    expect(wrapper.find('.photo-edit-btn').exists()).toBe(true)
+  })
+
+  it('未解锁画廊时只显示密码锁，不显示管理入口', async () => {
+    sessionStorage.clear()
+    vi.resetModules()
+
+    const { default: LockedGalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(LockedGalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(wrapper.find('.lock-screen').exists()).toBe(true)
     expect(wrapper.find('.manage-bar').exists()).toBe(false)
     expect(wrapper.find('.photo-edit-btn').exists()).toBe(false)
   })

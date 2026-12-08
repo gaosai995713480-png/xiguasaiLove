@@ -35,11 +35,17 @@ client = TestClient(app)
 RUNTIME_ROOT = Path(__file__).resolve().parent / "_runtime"
 
 
-def login_as(role: str = "visitor") -> str:
+def login_as(role: str = "visitor", gallery_unlocked: bool | None = None) -> str:
+    if gallery_unlocked is None:
+        gallery_unlocked = role == "admin"
     token = f"photos-{uuid4().hex}"
     _cache_session(
         token,
-        UserInfo(username=f"{role}_user", role=role),
+        UserInfo(
+            username=f"{role}_user",
+            role=role,
+            gallery_unlocked=gallery_unlocked,
+        ),
         time.time() + 3600,
     )
     client.cookies.set(SESSION_COOKIE_NAME, token)
@@ -343,7 +349,7 @@ def test_photo_file_requires_gallery_unlock(monkeypatch):
 
 def test_upload_invalid_extension_returns_400(monkeypatch):
     isolate_photo_runtime(monkeypatch)
-    login_as("admin")
+    login_as("visitor", gallery_unlocked=True)
 
     response = client.post(
         "/photos/upload-file",
@@ -353,6 +359,19 @@ def test_upload_invalid_extension_returns_400(monkeypatch):
 
     assert response.status_code == 400
     assert response.json()["error"] == "invalid file name"
+
+
+def test_locked_visitor_cannot_upload(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    login_as("visitor")
+
+    response = client.post(
+        "/photos/upload-file",
+        headers={"X-File-Name": "sample.jpg"},
+        content=b"image",
+    )
+
+    assert response.status_code == 403
 
 
 def test_import_invalid_zip_returns_400(monkeypatch):
@@ -651,7 +670,7 @@ def test_photos_list_merges_db_and_local_files_and_paginates(monkeypatch):
     assert filtered_data["items"][0]["filename"] == "db.jpg"
 
 
-def test_update_photo_metadata_requires_admin_and_upserts_local(monkeypatch):
+def test_update_photo_metadata_requires_gallery_unlock_and_upserts_local(monkeypatch):
     isolate_photo_runtime(monkeypatch)
     photos_dir = settings.photos_dir
     photos_dir.mkdir(parents=True, exist_ok=True)
@@ -666,7 +685,7 @@ def test_update_photo_metadata_requires_admin_and_upserts_local(monkeypatch):
     )
     assert forbidden.status_code == 403
 
-    login_as("admin")
+    login_as("visitor", gallery_unlocked=True)
     response = client.put(
         "/photos/sample.jpg",
         json={"description": "  新的说明  ", "album_category": ""},
@@ -707,7 +726,7 @@ def test_bulk_delete_reports_partial_success_and_enforces_limit(monkeypatch):
     target.write_bytes(b"delete me")
     cursor = ManageCursor()
     use_manage_db(monkeypatch, cursor)
-    login_as("admin")
+    login_as("visitor", gallery_unlocked=True)
 
     response = client.post(
         "/photos/bulk-delete",
