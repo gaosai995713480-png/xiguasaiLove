@@ -87,7 +87,7 @@ describe('GalleryView', () => {
 
     await flushPromises()
 
-    const uploadInput = wrapper.find('input[accept="image/*"]')
+    const uploadInput = wrapper.find('input[type="file"][multiple]')
     const file = new File(['bad'], 'bad.txt', { type: 'text/plain' })
     Object.defineProperty(uploadInput.element, 'files', {
       value: [file],
@@ -123,7 +123,7 @@ describe('GalleryView', () => {
     await flushPromises()
     expect(mockList).toHaveBeenCalledTimes(1)
 
-    const uploadInput = wrapper.find('input[accept="image/*"]')
+    const uploadInput = wrapper.find('input[type="file"][multiple]')
     Object.defineProperty(uploadInput.element, 'files', {
       value: [
         new File(['ok'], 'ok.jpg', { type: 'image/jpeg' }),

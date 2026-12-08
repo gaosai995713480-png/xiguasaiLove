@@ -7,6 +7,7 @@ import { photoApi, galleryApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { useContextStore } from '../stores/context'
 import { photoDay } from '../utils/dayDate'
+import { normalizeImageForUpload } from '../utils/imageUpload'
 
 const authStore = useAuthStore()
 const contextStore = useContextStore()
@@ -289,7 +290,8 @@ async function handleUpload(e) {
       const file = files[index]
       uploadProgress.value = `${index + 1}/${files.length}`
       try {
-        await photoApi.upload(file, file.name)
+        const uploadFile = await normalizeImageForUpload(file)
+        await photoApi.upload(uploadFile, uploadFile.name)
         uploadedCount += 1
       } catch (error) {
         failures.push(`${file.name}: ${error?.message || '上传失败'}`)
@@ -422,7 +424,7 @@ onBeforeUnmount(() => {
   <template v-else>
     <TopBar title="💕 心动画廊" @back="router.push('/')">
       <template v-if="authStore.isAdmin">
-        <input ref="uploadInput" type="file" accept="image/*" multiple hidden @change="handleUpload" />
+        <input ref="uploadInput" type="file" accept="image/*,.heic,.heif" multiple hidden @change="handleUpload" />
         <input ref="importInput" type="file" accept=".zip" hidden @change="handleImport" />
         <button class="gallery-action-btn" :disabled="uploading" @click="uploadInput?.click()">
           {{ uploading && uploadProgress ? `上传 ${uploadProgress}` : '📷 上传' }}
@@ -431,6 +433,10 @@ onBeforeUnmount(() => {
       </template>
       <span class="photo-count">{{ total ? `共 ${total} 张` : '' }}</span>
     </TopBar>
+
+    <p v-if="authStore.isAdmin" class="upload-hint">
+      支持从手机相册多选；iPhone 的 HEIC 照片会自动转换为 JPG 后上传。
+    </p>
 
     <div class="gallery-toolbar">
       <input
@@ -766,6 +772,14 @@ onBeforeUnmount(() => {
   font-size: 14px;
 }
 
+.upload-hint {
+  max-width: 1400px;
+  margin: var(--page-pad-top) auto 0;
+  padding: 0 var(--page-pad-x);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
 .gallery-toolbar,
 .manage-bar {
   max-width: 1400px;
@@ -778,7 +792,7 @@ onBeforeUnmount(() => {
 }
 
 .gallery-toolbar {
-  margin-top: var(--page-pad-top);
+  margin-top: 10px;
 }
 
 .manage-bar {
