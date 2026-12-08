@@ -256,7 +256,7 @@ onMounted(() => musicStore.loadSongs())
   <TopBar title="🎵 音乐时光" @back="router.push('/')">
     <button v-if="authStore.isAdmin" class="btn-icon setting-btn" type="button" aria-label="Cookie 设置" @click="openCookieModal" title="Cookie 设置">⚙️</button>
     <button v-if="authStore.isAdmin" class="btn-icon setting-btn" type="button" aria-label="首页背景音乐" @click="openBgmModal" title="首页背景音乐">🏠</button>
-    <button class="btn-primary add-btn" type="button" @click="showAddModal = true">+ 添加歌曲</button>
+    <button v-if="authStore.isAdmin" class="btn-primary add-btn" type="button" @click="showAddModal = true">+ 添加歌曲</button>
   </TopBar>
 
   <div class="music-container">
@@ -334,6 +334,7 @@ onMounted(() => musicStore.loadSongs())
           <div class="song-detail">{{ song.artist }}</div>
         </div>
         <button
+          v-if="authStore.isAdmin"
           class="song-del"
           type="button"
           :aria-label="`删除歌曲 ${song.title}`"

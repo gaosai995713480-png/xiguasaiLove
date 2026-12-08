@@ -185,6 +185,8 @@ def init_tables():
                     x FLOAT NOT NULL DEFAULT 0.5 COMMENT '页面X坐标(0-1)',
                     y FLOAT NOT NULL DEFAULT 0.5 COMMENT '页面Y坐标(0-1)',
                     color VARCHAR(20) DEFAULT '#ffd700' COMMENT '愿望颜色',
+                    is_achieved TINYINT NOT NULL DEFAULT 0 COMMENT '是否已达成：0=未达成, 1=已达成',
+                    achieved_at TIMESTAMP NULL DEFAULT NULL COMMENT '达成时间',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间'
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='许愿墙'
             """,
@@ -485,6 +487,30 @@ def init_tables():
             with conn.cursor() as cursor:
                 cursor.execute(
                     f"ALTER TABLE `{settings.users_table}` ADD COLUMN last_login_at TIMESTAMP NULL DEFAULT NULL COMMENT '最后登录时间'"
+                )
+
+        # 确保许愿表有达成状态字段
+        if not _has_column(conn, settings.wish_table, "is_achieved"):
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    f"ALTER TABLE `{settings.wish_table}` ADD COLUMN is_achieved TINYINT NOT NULL DEFAULT 0 COMMENT '是否已达成：0=未达成, 1=已达成'"
+                )
+        if not _has_column(conn, settings.wish_table, "achieved_at"):
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    f"ALTER TABLE `{settings.wish_table}` ADD COLUMN achieved_at TIMESTAMP NULL DEFAULT NULL COMMENT '达成时间'"
+                )
+
+        # 确保相册表有描述与分类字段
+        if not _has_column(conn, "love_photos", "description"):
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "ALTER TABLE `love_photos` ADD COLUMN description TEXT COMMENT '照片描述或日记'"
+                )
+        if not _has_column(conn, "love_photos", "album_category"):
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "ALTER TABLE `love_photos` ADD COLUMN album_category VARCHAR(100) DEFAULT 'default' COMMENT '所属相册分类'"
                 )
 
         # 首次初始化凭据：优先使用环境变量；未配置时生成随机值并写入受限文件。

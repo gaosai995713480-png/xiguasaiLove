@@ -20,6 +20,7 @@ const selectedDate = ref('')
 const selectedEmoji = ref('😊')
 const selectedLevel = ref(3)
 const noteInput = ref('')
+const selectedHasMood = ref(false)
 const loadError = ref('')
 const monthLoading = ref(false)
 let monthRequestId = 0
@@ -77,6 +78,7 @@ function openPicker(dateStr, existing) {
   selectedEmoji.value = existing ? existing.emoji : '😊'
   selectedLevel.value = existing ? existing.level : 3
   noteInput.value = existing ? (existing.note || '') : ''
+  selectedHasMood.value = Boolean(existing)
   showModal.value = true
 }
 
@@ -96,6 +98,17 @@ function onDayClick(cell) {
   } else {
     router.push(`/day/${cell.dateStr}`)
   }
+}
+
+async function removeMood() {
+  if (!authStore.isAdmin || !selectedHasMood.value || !selectedDate.value) return
+  if (!confirm(`确定要删除 ${selectedDate.value} 的心情打卡吗？`)) return
+  try {
+    await moodApi.remove(selectedDate.value)
+    showModal.value = false
+    selectedHasMood.value = false
+    loadMonth()
+  } catch { alert('删除失败') }
 }
 
 function prevMonth() {
@@ -189,6 +202,12 @@ onUnmounted(() => {
     </div>
     <input class="note-input" v-model="noteInput" placeholder="一句话记录今天..." maxlength="200" />
     <div class="modal-actions">
+      <button
+        v-if="selectedHasMood"
+        class="btn-danger"
+        type="button"
+        @click="removeMood"
+      >删除打卡</button>
       <button class="btn-cancel" @click="showModal = false">取消</button>
       <button class="btn-cancel" type="button" @click="router.push(`/day/${selectedDate}`)">查看这一天</button>
       <button class="btn-primary" @click="save">打卡</button>
@@ -254,6 +273,8 @@ onUnmounted(() => {
 .modal-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .modal-actions button { flex: 1; min-height: 44px; padding: 10px; border-radius: 12px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; }
 .btn-cancel { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.btn-danger { background: rgba(190, 24, 93, 0.32); color: #fecdd3; border: 1px solid rgba(251, 113, 133, 0.3); }
+.btn-danger:hover { background: rgba(190, 24, 93, 0.5); }
 
 .month-state {
   display: flex; flex-direction: column; align-items: center; gap: 12px;

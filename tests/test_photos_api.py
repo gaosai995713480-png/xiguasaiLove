@@ -8,6 +8,7 @@ import shutil
 import time
 import zipfile
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -133,6 +134,83 @@ class FakeBucket:
         self.deleted.append(key)
 
 
+class ManageCursor:
+    def __init__(self, db_rows=None, existing=False):
+        self.db_rows = list(db_rows or [])
+        self.existing = existing
+        self.executed = []
+        self.updated = []
+        self.inserted = []
+        self.deleted = []
+        self.lastrowid = 1
+        self.rowcount = 0
+        self._fetchall = []
+        self._fetchone = None
+
+    def execute(self, sql, params=None):
+        normalized = " ".join(str(sql).split())
+        self.executed.append((normalized, params))
+        if normalized.startswith(
+            "SELECT id, filename, oss_url, description, album_category, created_at "
+            "FROM love_photos"
+        ):
+            self._fetchall = self.db_rows
+            return
+        if normalized.startswith("SELECT id FROM love_photos WHERE filename"):
+            self._fetchone = (1,) if self.existing else None
+            return
+        if normalized.startswith("UPDATE love_photos"):
+            self.updated.append(params)
+            self.rowcount = 1
+            return
+        if normalized.startswith("INSERT INTO love_photos"):
+            self.inserted.append(params)
+            self.rowcount = 1
+            return
+        if normalized.startswith("DELETE FROM love_photos"):
+            self.deleted.append(params)
+            self.rowcount = 0
+            return
+        self._fetchall = []
+        self._fetchone = None
+
+    def fetchall(self):
+        return self._fetchall
+
+    def fetchone(self):
+        return self._fetchone
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeOSSObject:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.closed = False
+
+    def read(self, size=-1):
+        if not self.chunks:
+            return b""
+        return self.chunks.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeDownloadBucket:
+    def __init__(self, chunks):
+        self.obj = FakeOSSObject(chunks)
+        self.requested_key = ""
+
+    def get_object(self, key):
+        self.requested_key = key
+        return self.obj
+
+
 class FakeUploader:
     def __init__(self):
         self.objects = set()
@@ -158,6 +236,16 @@ def zip_bytes(entries):
 @contextmanager
 def existing_upload_db(connection):
     yield connection
+
+
+def use_manage_db(monkeypatch, cursor):
+    connection = UploadConnection(cursor)
+    monkeypatch.setattr(
+        photos_router,
+        "get_db",
+        lambda: existing_upload_db(connection),
+    )
+    return connection
 
 
 def setup_function():
@@ -194,6 +282,17 @@ def isolate_photo_runtime(monkeypatch) -> Path:
     monkeypatch.setattr(photos_router, "get_oss_domain", lambda: "")
     monkeypatch.setattr(gallery_router, "set_gallery_unlocked", fake_set_gallery_unlocked)
     return base_dir
+
+
+def unlock_gallery(monkeypatch, role="visitor"):
+    login_as(role)
+    monkeypatch.setattr(
+        gallery_router,
+        "verify_page_password",
+        lambda page_key, password: password == "secret",
+    )
+    response = client.post("/api/gallery/verify", json={"password": "secret"})
+    assert response.status_code == 200
 
 
 def test_photos_json_requires_authentication():
@@ -502,3 +601,170 @@ def test_delete_photo_rejects_non_image_name(monkeypatch):
 
     assert response.status_code == 400
     assert response.json() == {"error": "invalid photo name"}
+
+
+def test_photos_list_merges_db_and_local_files_and_paginates(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    (photos_dir / "db.jpg").write_bytes(b"local duplicate")
+    (photos_dir / "local.jpg").write_bytes(b"local only")
+    cursor = ManageCursor(
+        db_rows=[
+            (
+                1,
+                "db.jpg",
+                "photos/db.jpg",
+                "数据库说明",
+                "旅行",
+                datetime(2026, 1, 1, 12, 0, 0),
+            ),
+        ],
+    )
+    use_manage_db(monkeypatch, cursor)
+    unlock_gallery(monkeypatch)
+
+    first = client.get("/photos/list?page=1&page_size=1")
+    second = client.get("/photos/list?page=2&page_size=1")
+    filtered = client.get("/photos/list?album=%E6%97%85%E8%A1%8C&q=%E6%95%B0%E6%8D%AE")
+
+    assert first.status_code == 200
+    first_data = first.json()
+    assert first_data["total"] == 2
+    assert first_data["page"] == 1
+    assert first_data["page_size"] == 1
+    assert first_data["items"][0]["filename"] == "db.jpg"
+    assert first_data["items"][0]["description"] == "数据库说明"
+    assert first_data["items"][0]["album_category"] == "旅行"
+    assert first_data["albums"] == [
+        {"name": "default", "count": 1},
+        {"name": "旅行", "count": 1},
+    ]
+
+    assert second.status_code == 200
+    assert second.json()["items"][0]["filename"] == "local.jpg"
+    assert second.json()["items"][0]["album_category"] == "default"
+
+    assert filtered.status_code == 200
+    filtered_data = filtered.json()
+    assert filtered_data["total"] == 1
+    assert filtered_data["items"][0]["filename"] == "db.jpg"
+
+
+def test_update_photo_metadata_requires_admin_and_upserts_local(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    (photos_dir / "sample.jpg").write_bytes(b"image")
+    cursor = ManageCursor(existing=False)
+    use_manage_db(monkeypatch, cursor)
+
+    login_as("visitor")
+    forbidden = client.put(
+        "/photos/sample.jpg",
+        json={"description": "说明", "album_category": "旅行"},
+    )
+    assert forbidden.status_code == 403
+
+    login_as("admin")
+    response = client.put(
+        "/photos/sample.jpg",
+        json={"description": "  新的说明  ", "album_category": ""},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "filename": "sample.jpg",
+        "description": "新的说明",
+        "album_category": "default",
+    }
+    assert cursor.inserted == [
+        ("sample.jpg", "photos/sample.jpg", "新的说明", "default")
+    ]
+
+
+def test_update_photo_metadata_updates_existing_db_row(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    cursor = ManageCursor(existing=True)
+    use_manage_db(monkeypatch, cursor)
+    login_as("admin")
+
+    response = client.put(
+        "/photos/sample.jpg",
+        json={"description": "新说明", "album_category": "日常"},
+    )
+
+    assert response.status_code == 200
+    assert cursor.updated == [("新说明", "日常", "sample.jpg")]
+
+
+def test_bulk_delete_reports_partial_success_and_enforces_limit(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    target = photos_dir / "delete.jpg"
+    target.write_bytes(b"delete me")
+    cursor = ManageCursor()
+    use_manage_db(monkeypatch, cursor)
+    login_as("admin")
+
+    response = client.post(
+        "/photos/bulk-delete",
+        json={"filenames": ["delete.jpg", "missing.jpg"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "deleted": ["delete.jpg"],
+        "not_found": ["missing.jpg"],
+        "failed": [],
+    }
+    assert not target.exists()
+
+    too_many = client.post(
+        "/photos/bulk-delete",
+        json={"filenames": [f"{index}.jpg" for index in range(101)]},
+    )
+    assert too_many.status_code == 400
+    assert too_many.json()["error"] == "一次最多删除 100 张照片"
+
+
+def test_download_local_photo_uses_attachment(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    photos_dir = settings.photos_dir
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    (photos_dir / "sample.jpg").write_bytes(b"download-me")
+    unlock_gallery(monkeypatch)
+
+    response = client.get("/photos/download/sample.jpg")
+
+    assert response.status_code == 200
+    assert response.content == b"download-me"
+    assert "attachment" in response.headers["content-disposition"]
+
+
+def test_download_photo_streams_from_oss_and_closes_object(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    bucket = FakeDownloadBucket([b"oss-", b"image"])
+    monkeypatch.setattr(photos_router, "get_oss_bucket", lambda: bucket)
+    unlock_gallery(monkeypatch)
+
+    response = client.get("/photos/download/sample.jpg")
+
+    assert response.status_code == 200
+    assert response.content == b"oss-image"
+    assert bucket.requested_key == "photos/sample.jpg"
+    assert bucket.obj.closed is True
+
+
+def test_bulk_delete_rejects_empty_and_invalid_names(monkeypatch):
+    isolate_photo_runtime(monkeypatch)
+    login_as("admin")
+
+    empty = client.post("/photos/bulk-delete", json={"filenames": []})
+    invalid = client.post("/photos/bulk-delete", json={"filenames": ["notes.txt"]})
+
+    assert empty.status_code == 400
+    assert invalid.status_code == 400

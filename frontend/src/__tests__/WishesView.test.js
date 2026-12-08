@@ -1,14 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const mockList = vi.fn()
 const mockCreate = vi.fn()
+const mockUpdate = vi.fn()
+const mockAchieve = vi.fn()
+const mockRemove = vi.fn()
+const authState = reactive({ isAdmin: true })
 
 vi.mock('../api/index.js', () => ({
   wishApi: {
     list: (...args) => mockList(...args),
     create: (...args) => mockCreate(...args),
+    update: (...args) => mockUpdate(...args),
+    achieve: (...args) => mockAchieve(...args),
+    remove: (...args) => mockRemove(...args),
   },
+}))
+
+vi.mock('../stores/auth', () => ({
+  useAuthStore: () => authState,
 }))
 
 vi.mock('vue-router', () => ({
@@ -29,6 +41,10 @@ async function mountView() {
     global: {
       stubs: {
         TopBar: { template: '<div class="top-bar"><slot /></div>' },
+        GlassModal: {
+          props: ['modelValue', 'title'],
+          template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+        },
       },
     },
   })
@@ -38,11 +54,16 @@ describe('WishesView', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    authState.isAdmin = true
     mockList.mockResolvedValue([])
+    mockUpdate.mockResolvedValue({ ok: true })
+    mockAchieve.mockResolvedValue({ ok: true })
+    mockRemove.mockResolvedValue({ ok: true })
   })
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it('点击或键盘操作星点可展开愿望文字', async () => {
@@ -111,6 +132,53 @@ describe('WishesView', () => {
     request.resolve({ ok: true, id: 9 })
     await flushPromises()
     expect(wrapper.text()).toContain('1 颗星')
+
+    wrapper.unmount()
+  })
+
+  it('管理员可以编辑、达成和删除愿望', async () => {
+    mockList.mockResolvedValue([
+      { id: 1, content: '愿我们一直在一起', x: 0.2, y: 0.3, color: '#ffd700', is_achieved: false },
+    ])
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = await mountView()
+    await flushPromises()
+
+    await wrapper.find('.star').trigger('click')
+    const actions = wrapper.findAll('.star-admin-actions button')
+    expect(actions).toHaveLength(3)
+
+    await actions[0].trigger('click')
+    await wrapper.find('.wish-edit-form input').setValue('修改后的愿望')
+    await wrapper.find('.wish-edit-actions .btn-save').trigger('click')
+    await flushPromises()
+    expect(mockUpdate).toHaveBeenCalledWith(1, { content: '修改后的愿望' })
+
+    const achieveButton = wrapper.findAll('.star-admin-actions button').find(button => button.text() === '达成')
+    await achieveButton.trigger('click')
+    await flushPromises()
+    expect(mockAchieve).toHaveBeenCalledWith(1, true)
+    expect(wrapper.find('.star').classes()).toContain('is-achieved')
+
+    const deleteButton = wrapper.findAll('.star-admin-actions button').find(button => button.text() === '删除')
+    await deleteButton.trigger('click')
+    await flushPromises()
+    expect(mockRemove).toHaveBeenCalledWith(1)
+    expect(wrapper.text()).toContain('0 颗星')
+
+    wrapper.unmount()
+  })
+
+  it('普通用户不显示愿望管理操作', async () => {
+    authState.isAdmin = false
+    mockList.mockResolvedValue([
+      { id: 1, content: '只读愿望', x: 0.2, y: 0.3, color: '#ffd700' },
+    ])
+    const wrapper = await mountView()
+    await flushPromises()
+
+    await wrapper.find('.star').trigger('click')
+    expect(wrapper.find('.star-admin-actions').exists()).toBe(false)
 
     wrapper.unmount()
   })

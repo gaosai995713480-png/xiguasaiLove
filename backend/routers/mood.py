@@ -95,3 +95,20 @@ def save_mood(body: dict, _=Depends(require_role("admin"))):
             row_id = cursor.lastrowid
         conn.commit()
     return {"ok": True, "id": row_id}
+
+
+@router.delete("/mood")
+def delete_mood(mood_date: str, _=Depends(require_role("admin"))):
+    if _parse_date(mood_date) is None:
+        return _error("invalid mood_date", 400)
+    with get_db() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"DELETE FROM `{settings.mood_table}` WHERE mood_date = %s",
+                (mood_date,),
+            )
+            affected = cursor.rowcount
+        conn.commit()
+    if not affected:
+        return _error("not found", 404)
+    return {"ok": True}

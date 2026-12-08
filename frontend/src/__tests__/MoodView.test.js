@@ -1,15 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const mockList = vi.fn()
+const mockSave = vi.fn()
+const mockRemove = vi.fn()
 const mockPush = vi.fn()
 const authState = reactive({ isAdmin: true })
 
 vi.mock('../api/index.js', () => ({
   moodApi: {
     list: (...args) => mockList(...args),
-    save: vi.fn(),
+    save: (...args) => mockSave(...args),
+    remove: (...args) => mockRemove(...args),
   },
 }))
 
@@ -43,6 +46,12 @@ describe('MoodView', () => {
     vi.clearAllMocks()
     authState.isAdmin = true
     mockList.mockResolvedValue([])
+    mockSave.mockResolvedValue({ ok: true })
+    mockRemove.mockResolvedValue({ ok: true })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it('旧月份响应晚返回时不会覆盖当前月份', async () => {
@@ -116,5 +125,25 @@ describe('MoodView', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.find('.cal-grid').exists()).toBe(true)
     expect(wrapper.text()).toContain('🥰')
+  })
+
+  it('管理员打开已有心情可以删除打卡', async () => {
+    const now = new Date()
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    mockList.mockResolvedValue([
+      { id: 9, mood_date: date, emoji: '😊', level: 3, note: '旧记录' },
+    ])
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = await mountView()
+    await flushPromises()
+
+    await wrapper.find('.cal-day.has-mood').trigger('click')
+    expect(wrapper.find('.mood-modal').exists()).toBe(true)
+    await wrapper.find('.btn-danger').trigger('click')
+    await flushPromises()
+
+    expect(mockRemove).toHaveBeenCalledWith(date)
+    expect(wrapper.find('.mood-modal').exists()).toBe(false)
+    expect(mockList).toHaveBeenCalledTimes(2)
   })
 })

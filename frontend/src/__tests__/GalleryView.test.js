@@ -1,17 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 
 const mockList = vi.fn()
 const mockUpload = vi.fn()
 const mockImportZip = vi.fn()
+const mockUpdate = vi.fn()
+const mockBulkDelete = vi.fn()
+const mockDelete = vi.fn()
 const mockVerify = vi.fn()
 const mockPush = vi.fn()
+const authState = reactive({ isAdmin: true })
 
 vi.mock('../api/index.js', () => ({
   photoApi: {
     list: (...args) => mockList(...args),
+    page: (...args) => mockList(...args),
     upload: (...args) => mockUpload(...args),
     importZip: (...args) => mockImportZip(...args),
+    update: (...args) => mockUpdate(...args),
+    bulkDelete: (...args) => mockBulkDelete(...args),
+    delete: (...args) => mockDelete(...args),
+    downloadUrl: (filename) => `/photos/download/${encodeURIComponent(filename)}`,
   },
   galleryApi: {
     verify: (...args) => mockVerify(...args),
@@ -19,9 +29,7 @@ vi.mock('../api/index.js', () => ({
 }))
 
 vi.mock('../stores/auth.js', () => ({
-  useAuthStore: () => ({
-    isAdmin: true,
-  }),
+  useAuthStore: () => authState,
 }))
 
 vi.mock('../stores/context', () => ({
@@ -41,8 +49,10 @@ const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 0))
 describe('GalleryView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    authState.isAdmin = true
     sessionStorage.clear()
     sessionStorage.setItem('gallery_unlocked', '1')
+    vi.stubGlobal('confirm', vi.fn(() => true))
     mockList.mockResolvedValue([
       {
         id: 1,
@@ -54,6 +64,9 @@ describe('GalleryView', () => {
     ])
     mockUpload.mockRejectedValue(new Error('上传失败'))
     mockImportZip.mockResolvedValue({ ok: true })
+    mockUpdate.mockResolvedValue({ ok: true })
+    mockBulkDelete.mockResolvedValue({ ok: true, deleted: ['sample.jpg'], not_found: [], failed: [] })
+    mockDelete.mockResolvedValue({ ok: true })
     mockVerify.mockResolvedValue({ ok: true })
   })
 
@@ -63,6 +76,10 @@ describe('GalleryView', () => {
       global: {
         stubs: {
           TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
           Teleport: true,
         },
       },
@@ -88,12 +105,17 @@ describe('GalleryView', () => {
     mockUpload
       .mockResolvedValueOnce({ ok: true, saved: 1, name: 'ok.jpg' })
       .mockRejectedValueOnce(new Error('第二张失败'))
+      .mockResolvedValueOnce({ ok: true, saved: 1, name: 'third.jpg' })
 
     const { default: GalleryView } = await import('../views/GalleryView.vue')
     const wrapper = mount(GalleryView, {
       global: {
         stubs: {
           TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
           Teleport: true,
         },
       },
@@ -106,15 +128,17 @@ describe('GalleryView', () => {
       value: [
         new File(['ok'], 'ok.jpg', { type: 'image/jpeg' }),
         new File(['bad'], 'bad.jpg', { type: 'image/jpeg' }),
+        new File(['third'], 'third.jpg', { type: 'image/jpeg' }),
       ],
       configurable: true,
     })
     await uploadInput.trigger('change')
     await flushPromises()
 
-    expect(mockUpload).toHaveBeenCalledTimes(2)
+    expect(mockUpload).toHaveBeenCalledTimes(3)
     expect(mockList).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('第二张失败')
+    expect(wrapper.text()).toContain('成功 2 张')
   })
 
   it('灯箱保留可滚动长说明，照片日期是可访问按钮', async () => {
@@ -134,6 +158,10 @@ describe('GalleryView', () => {
       global: {
         stubs: {
           TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
           Teleport: true,
         },
       },
@@ -166,6 +194,10 @@ describe('GalleryView', () => {
       global: {
         stubs: {
           TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
           Teleport: true,
         },
       },
@@ -196,5 +228,99 @@ describe('GalleryView', () => {
       changedTouches: [{ clientX: 100, clientY: 105 }],
     })
     expect(wrapper.find('.lightbox-counter').text()).toBe('2 / 3')
+  })
+
+  it('管理员可以编辑照片描述和相册分类', async () => {
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.find('.photo-edit-btn').trigger('click')
+    await wrapper.find('.photo-edit-form textarea').setValue('新的照片故事')
+    await wrapper.find('.photo-edit-form input[list]').setValue('旅行')
+    await wrapper.find('.photo-edit-actions .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(mockUpdate).toHaveBeenCalledWith('sample.jpg', {
+      description: '新的照片故事',
+      album_category: '旅行',
+    })
+  })
+
+  it('支持分页响应、批量选择和原图下载链接', async () => {
+    mockList.mockResolvedValue({
+      items: [
+        { id: 1, filename: 'sample.jpg', url: '/photos/sample.jpg', description: '第一张', album_category: '旅行' },
+      ],
+      total: 30,
+      page: 1,
+      page_size: 24,
+      albums: [{ name: '旅行', count: 30 }],
+    })
+
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('共 30 张')
+    expect(wrapper.find('.pagination').text()).toContain('第 1 / 2 页')
+
+    await wrapper.find('.gallery-item').trigger('click')
+    expect(wrapper.find('.lightbox-download').attributes('href')).toBe('/photos/download/sample.jpg')
+    await wrapper.find('.lightbox-close').trigger('click')
+
+    const manageButton = wrapper.findAll('.manage-bar .gallery-action-btn')
+      .find(button => button.text().includes('管理照片'))
+    await manageButton.trigger('click')
+    await wrapper.find('.gallery-item').trigger('click')
+    expect(wrapper.find('.is-danger').text()).toContain('1')
+
+    await wrapper.find('.is-danger').trigger('click')
+    await flushPromises()
+    expect(mockBulkDelete).toHaveBeenCalledWith(['sample.jpg'])
+  })
+
+  it('普通用户看不到照片管理、编辑和批量删除入口', async () => {
+    authState.isAdmin = false
+
+    const { default: GalleryView } = await import('../views/GalleryView.vue')
+    const wrapper = mount(GalleryView, {
+      global: {
+        stubs: {
+          TopBar: { template: '<div><slot /></div>' },
+          GlassModal: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="glass-modal-stub"><slot /></div>',
+          },
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.manage-bar').exists()).toBe(false)
+    expect(wrapper.find('.photo-edit-btn').exists()).toBe(false)
   })
 })

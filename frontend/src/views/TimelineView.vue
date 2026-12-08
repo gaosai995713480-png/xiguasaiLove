@@ -11,6 +11,7 @@ const authStore = useAuthStore()
 const router = useRouter()
 const items = ref([])
 const showModal = ref(false)
+const editingId = ref(null)
 const form = ref({ date: '', title: '', content: '', icon: '💕' })
 
 async function load() {
@@ -18,20 +19,38 @@ async function load() {
 }
 
 function openAdd() {
+  editingId.value = null
   form.value = { date: todayInShanghai(), title: '', content: '', icon: '💕' }
+  showModal.value = true
+}
+
+function openEdit(item) {
+  editingId.value = item.id
+  form.value = {
+    date: item.event_date || '',
+    title: item.title || '',
+    content: item.content || '',
+    icon: item.icon || '💕',
+  }
   showModal.value = true
 }
 
 async function save() {
   if (!form.value.date || !form.value.title) { alert('日期和标题不能为空'); return }
+  const payload = {
+    event_date: form.value.date,
+    title: form.value.title,
+    content: form.value.content,
+    icon: form.value.icon || '💕',
+  }
   try {
-    await timelineApi.create({
-      event_date: form.value.date,
-      title: form.value.title,
-      content: form.value.content,
-      icon: form.value.icon || '💕',
-    })
+    if (editingId.value) {
+      await timelineApi.update(editingId.value, payload)
+    } else {
+      await timelineApi.create(payload)
+    }
     showModal.value = false
+    editingId.value = null
     load()
   } catch { alert('保存失败') }
 }
@@ -77,6 +96,14 @@ onMounted(load)
       <button
         v-if="authStore.isAdmin"
         type="button"
+        class="edit-btn"
+        aria-label="编辑这条时间轴记录"
+        title="编辑这条记录"
+        @click.stop="openEdit(item)"
+      >✎</button>
+      <button
+        v-if="authStore.isAdmin"
+        type="button"
         class="delete-btn"
         aria-label="删除这条时间轴记录"
         title="删除这条记录"
@@ -87,7 +114,7 @@ onMounted(load)
 
   <div class="empty-state" v-else>还没有记录哦，点击右上角开始记录你们的故事 ✨</div>
 
-  <GlassModal v-model="showModal" title="📝 记录一个瞬间">
+  <GlassModal v-model="showModal" :title="editingId ? '✎ 编辑一个瞬间' : '📝 记录一个瞬间'">
     <div class="form-group">
       <label>日期 *</label>
       <input type="date" v-model="form.date" />
@@ -106,7 +133,7 @@ onMounted(load)
     </div>
     <div class="form-actions">
       <button class="btn-cancel" @click="showModal = false">取消</button>
-      <button class="btn-primary" @click="save">保存</button>
+      <button class="btn-primary" @click="save">{{ editingId ? '保存修改' : '保存' }}</button>
     </div>
   </GlassModal>
 </template>
@@ -160,6 +187,7 @@ onMounted(load)
   background: rgba(255, 255, 255, 0.06);
 }
 
+.edit-btn,
 .delete-btn {
   position: absolute; top: 8px; right: 8px; width: 44px; height: 44px;
   border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.1);
@@ -168,7 +196,11 @@ onMounted(load)
   opacity: 0; transition: all 0.2s;
 }
 
+.edit-btn { right: 56px; }
+
+.timeline-card:hover .edit-btn,
 .timeline-card:hover .delete-btn { opacity: 1; }
+.edit-btn:hover { background: rgba(255, 255, 255, 0.22); color: #fff; }
 .delete-btn:hover { background: rgba(255, 80, 80, 0.3); color: #fff; }
 
 .empty-state { text-align: center; padding: 160px 24px 80px; font-size: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
@@ -197,6 +229,7 @@ onMounted(load)
 }
 
 @media (hover: none) {
+  .edit-btn,
   .delete-btn { opacity: 0.7; }
 }
 </style>

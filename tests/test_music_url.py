@@ -9,10 +9,14 @@ from backend.main import app
 from fastapi.testclient import TestClient
 
 
-def _authed_client() -> TestClient:
+def _authed_client(role: str = "visitor") -> TestClient:
     client = TestClient(app)
     token = secrets.token_urlsafe(24)
-    _cache_session(token, UserInfo(username="music_test_user", role="visitor"), time.time() + 3600)
+    _cache_session(
+        token,
+        UserInfo(username=f"music_test_{role}", role=role),
+        time.time() + 3600,
+    )
     client.cookies.set(SESSION_COOKIE_NAME, token)
     return client
 
@@ -68,7 +72,7 @@ def test_music_url_returns_same_origin_stream(monkeypatch):
 
 
 def test_music_validation_errors_use_real_http_status():
-    client = _authed_client()
+    client = _authed_client(role="admin")
 
     url_response = client.get("/api/music/url")
     search_response = client.get("/api/music/search")

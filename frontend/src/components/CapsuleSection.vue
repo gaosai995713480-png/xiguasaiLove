@@ -15,6 +15,7 @@ const authStore = useAuthStore()
 const capsules = ref([])
 const capsuleModal = ref(false)
 const capsuleForm = ref({ content: '', open_date: '' })
+const editingCapsuleId = ref(null)
 const saving = ref(false)
 const showSection = computed(() => authStore.isAdmin || capsules.value.length > 0)
 
@@ -30,13 +31,20 @@ async function saveCapsule() {
   }
   saving.value = true
   try {
-    await capsuleApi.create({
+    const wasEditing = Boolean(editingCapsuleId.value)
+    const payload = {
       content: capsuleForm.value.content.trim(),
       open_date: capsuleForm.value.open_date,
-    })
+    }
+    if (editingCapsuleId.value) {
+      await capsuleApi.update(editingCapsuleId.value, payload)
+    } else {
+      await capsuleApi.create(payload)
+    }
     capsuleModal.value = false
+    editingCapsuleId.value = null
     capsuleForm.value = { content: '', open_date: '' }
-    toastSuccess('胶囊已保存 💊')
+    toastSuccess(wasEditing ? '胶囊已更新 💊' : '胶囊已保存 💊')
     await loadCapsules()
   } catch {
     toastError('保存失败')
@@ -54,8 +62,33 @@ async function openCapsule(id) {
 }
 
 function openCreateModal() {
+  editingCapsuleId.value = null
   capsuleForm.value = { content: '', open_date: '' }
   capsuleModal.value = true
+}
+
+function openEditCapsule(capsule) {
+  if (capsule.is_opened) return
+  editingCapsuleId.value = capsule.id
+  capsuleForm.value = {
+    content: capsule.content || '',
+    open_date: capsule.open_date || '',
+  }
+  capsuleModal.value = true
+}
+
+async function removeCapsule(capsule) {
+  if (!authStore.isAdmin) return
+  if (!confirm(`确定要删除这个时间胶囊吗？\n${capsule.open_date || ''}`)) return
+  try {
+    await capsuleApi.remove(capsule.id)
+    if (editingCapsuleId.value === capsule.id) {
+      capsuleModal.value = false
+      editingCapsuleId.value = null
+    }
+    toastSuccess('胶囊已删除')
+    await loadCapsules()
+  } catch { /* API layer handles toast */ }
 }
 
 function canOpen(capsule) {
@@ -83,17 +116,24 @@ onMounted(() => {
         <template v-if="c.is_opened">
           <div class="capsule-content">{{ c.content }}</div>
           <div class="capsule-date">{{ c.open_date }} 已开启</div>
+          <div v-if="authStore.isAdmin" class="capsule-actions">
+            <button type="button" class="capsule-action danger" @click="removeCapsule(c)">删除</button>
+          </div>
         </template>
         <template v-else>
           <div class="capsule-locked">🔒 {{ c.open_date }} 开启</div>
           <button v-if="canOpen(c)" class="btn-primary btn-small" @click="openCapsule(c.id)">开启</button>
+          <div v-if="authStore.isAdmin" class="capsule-actions">
+            <button type="button" class="capsule-action" @click="openEditCapsule(c)">编辑</button>
+            <button type="button" class="capsule-action danger" @click="removeCapsule(c)">删除</button>
+          </div>
         </template>
       </div>
     </div>
     <p v-if="authStore.isAdmin && !capsules.length" class="capsule-empty">还没有时间胶囊，写下想对未来说的话吧。</p>
   </section>
 
-  <GlassModal v-if="authStore.isAdmin" v-model="capsuleModal" title="⏰ 新建时间胶囊">
+  <GlassModal v-if="authStore.isAdmin" v-model="capsuleModal" :title="editingCapsuleId ? '⏰ 编辑时间胶囊' : '⏰ 新建时间胶囊'">
     <div class="capsule-form">
       <label>
         内容
@@ -101,12 +141,16 @@ onMounted(() => {
       </label>
       <label>
         开启日期
-        <input v-model="capsuleForm.open_date" type="date" :min="todayInShanghai()" />
+        <input
+          v-model="capsuleForm.open_date"
+          type="date"
+          :min="editingCapsuleId ? undefined : todayInShanghai()"
+        />
       </label>
       <div class="capsule-form-actions">
         <button type="button" class="capsule-cancel" :disabled="saving" @click="capsuleModal = false">取消</button>
         <button type="button" class="btn-primary" :disabled="saving || !capsuleForm.content.trim() || !capsuleForm.open_date" @click="saveCapsule">
-          {{ saving ? '保存中...' : '保存胶囊' }}
+          {{ saving ? '保存中...' : editingCapsuleId ? '保存修改' : '保存胶囊' }}
         </button>
       </div>
     </div>
@@ -131,6 +175,14 @@ onMounted(() => {
 .capsule-date { font-size: 12px; color: var(--accent); }
 .capsule-locked { font-size: 14px; color: var(--text-secondary); }
 .btn-small { padding: 6px 14px; font-size: 12px; margin-top: 8px; }
+.capsule-actions { display: flex; gap: 8px; margin-top: 10px; }
+.capsule-action {
+  border: 1px solid var(--glass-border); border-radius: 999px;
+  padding: 6px 12px; background: rgba(255,255,255,0.06);
+  color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.capsule-action:hover { color: var(--text-primary); background: rgba(255,255,255,0.12); }
+.capsule-action.danger:hover { color: #fecdd3; border-color: rgba(251,113,133,0.35); background: rgba(190,24,93,0.18); }
 .capsule-empty { color: var(--text-secondary); font-size: 14px; margin: 8px 0 0; }
 .capsule-form { display: flex; flex-direction: column; gap: 16px; }
 .capsule-form label { display: flex; flex-direction: column; gap: 8px; color: var(--text-secondary); font-size: 14px; }

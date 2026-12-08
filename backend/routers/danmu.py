@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 
 from ..database import get_db
 from ..config import settings
-from ..dependencies import require_auth
+from ..dependencies import require_auth, require_role
 from ..security import get_client_ip
 
 router = APIRouter(tags=["danmu"])
@@ -101,3 +101,31 @@ def like_danmu(body: dict, request: Request, _=Depends(require_auth)):
                 }
         conn.commit()
     return result
+
+
+@router.delete("/danmu")
+def delete_danmu(id: int, _=Depends(require_role("admin"))):
+    if id <= 0:
+        return _error("invalid id", 400)
+    like_table = f"{settings.danmu_table}_likes"
+    with get_db() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"SELECT id FROM `{settings.danmu_table}` WHERE id = %s",
+                (id,),
+            )
+            if not cursor.fetchone():
+                return _error("not found", 404)
+            cursor.execute(
+                f"DELETE FROM `{like_table}` WHERE danmu_id = %s",
+                (id,),
+            )
+            cursor.execute(
+                f"DELETE FROM `{settings.danmu_table}` WHERE id = %s",
+                (id,),
+            )
+            affected = cursor.rowcount
+        conn.commit()
+    if not affected:
+        return _error("not found", 404)
+    return {"ok": True}

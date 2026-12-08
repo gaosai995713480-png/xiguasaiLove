@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.config import settings
 from backend.dependencies import (
     SESSION_COOKIE_NAME,
     UserInfo,
@@ -119,6 +120,49 @@ def test_visitor_still_cannot_use_admin_only_content_writes():
         "/api/capsules",
         json={"content": "x", "open_date": "2026-01-01"},
     ).status_code == 403
+    assert client.post(
+        "/api/music",
+        json={"netease_id": "1", "title": "x", "artist": "y"},
+    ).status_code == 403
+    assert client.delete("/api/music?id=1").status_code == 403
+    assert client.put(
+        "/api/timeline/1",
+        json={"event_date": "2026-01-01", "title": "x"},
+    ).status_code == 403
+    assert client.put("/api/wishes/1", json={"content": "x"}).status_code == 403
+    assert client.post("/api/wishes/1/achieve", json={"achieved": True}).status_code == 403
+    assert client.delete("/api/wishes/1").status_code == 403
+    assert client.put(
+        "/api/capsules/1",
+        json={"content": "x", "open_date": "2026-01-01"},
+    ).status_code == 403
+    assert client.delete("/api/capsules/1").status_code == 403
+    assert client.delete("/api/mood?mood_date=2026-01-01").status_code == 403
+    assert client.delete("/danmu?id=1").status_code == 403
+
+
+def test_admin_can_reach_shared_music_playlist_validation():
+    login_as("admin")
+
+    assert client.post("/api/music", json={}).status_code == 400
+    assert client.delete("/api/music?id=0").status_code == 400
+
+
+def test_admin_lifecycle_validation_returns_real_400():
+    login_as("admin")
+
+    assert client.put(
+        "/api/timeline/0",
+        json={"event_date": "2026-01-01", "title": "x"},
+    ).status_code == 400
+    assert client.put("/api/wishes/0", json={"content": "x"}).status_code == 400
+    assert client.post("/api/wishes/0/achieve", json={"achieved": True}).status_code == 400
+    assert client.put(
+        "/api/capsules/0",
+        json={"content": "x", "open_date": "2026-01-01"},
+    ).status_code == 400
+    assert client.delete("/api/mood?mood_date=not-a-date").status_code == 400
+    assert client.delete("/danmu?id=0").status_code == 400
 
 
 def test_wish_validation_returns_real_400():
@@ -261,3 +305,186 @@ def test_future_capsule_returns_real_403(monkeypatch):
 
     assert response.status_code == 403
     assert response.json()["can_open"] is False
+
+
+class RecordingCursor(EmptyCursor):
+    def __init__(self, *, fetchone=None, rowcount=1):
+        self.executed = []
+        self._fetchone = fetchone
+        self.rowcount = rowcount
+
+    def execute(self, sql, params=None):
+        self.executed.append((" ".join(str(sql).split()), params))
+        return None
+
+    def fetchone(self):
+        return self._fetchone
+
+
+class RecordingConnection(EmptyConnection):
+    def __init__(self, cursor):
+        self.cursor_obj = cursor
+        self.committed = False
+
+    def cursor(self):
+        return self.cursor_obj
+
+    def commit(self):
+        self.committed = True
+
+
+@contextmanager
+def recording_db(cursor):
+    yield RecordingConnection(cursor)
+
+
+def test_timeline_update_preserves_existing_photo_url(monkeypatch):
+    login_as("admin")
+    cursor = RecordingCursor(fetchone=("photos/old.jpg",))
+    monkeypatch.setattr(timeline_router, "get_db", lambda: recording_db(cursor))
+
+    response = client.put(
+        "/api/timeline/7",
+        json={
+            "event_date": "2026-01-02",
+            "title": "更新标题",
+            "content": "更新内容",
+            "icon": "💫",
+        },
+    )
+
+    assert response.status_code == 200
+    update_sql, update_params = next(
+        (sql, params) for sql, params in cursor.executed
+        if sql.startswith("UPDATE")
+    )
+    assert "photo_url = %s" in update_sql
+    assert update_params[3] == "photos/old.jpg"
+
+
+class OpenedCapsuleCursor(EmptyCursor):
+    rowcount = 1
+
+    def __init__(self):
+        self._fetchone = (1,)
+
+    def execute(self, sql, params=None):
+        return None
+
+    def fetchone(self):
+        return self._fetchone
+
+
+def test_capsule_update_rejects_opened_capsule(monkeypatch):
+    login_as("admin")
+    monkeypatch.setattr(
+        capsule_router,
+        "get_db",
+        lambda: recording_db(OpenedCapsuleCursor()),
+    )
+
+    response = client.put(
+        "/api/capsules/3",
+        json={"content": "修改", "open_date": "2026-08-01"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"error": "已开启的胶囊不能编辑"}
+
+
+class CapsuleAdminListCursor(EmptyCursor):
+    def execute(self, sql, params=None):
+        return None
+
+    def fetchall(self):
+        return [
+            (
+                1,
+                "未来胶囊内容",
+                datetime.date.today() + datetime.timedelta(days=30),
+                0,
+                datetime.datetime(2026, 1, 1, 12, 0, 0),
+            )
+        ]
+
+
+def test_capsule_admin_list_exposes_future_content(monkeypatch):
+    login_as("admin")
+    monkeypatch.setattr(
+        capsule_router,
+        "get_db",
+        lambda: recording_db(CapsuleAdminListCursor()),
+    )
+
+    response = client.get("/api/capsules")
+
+    assert response.status_code == 200
+    assert response.json()[0]["content"] == "未来胶囊内容"
+
+
+class WishAchieveCursor(EmptyCursor):
+    rowcount = 1
+
+    def __init__(self):
+        self.executed = []
+        self._fetchone = (9,)
+
+    def execute(self, sql, params=None):
+        self.executed.append((" ".join(str(sql).split()), params))
+
+    def fetchone(self):
+        return self._fetchone
+
+
+def test_wish_achieve_updates_state(monkeypatch):
+    login_as("admin")
+    cursor = WishAchieveCursor()
+    monkeypatch.setattr("backend.routers.wish.get_db", lambda: recording_db(cursor))
+
+    response = client.post("/api/wishes/9/achieve", json={"achieved": True})
+
+    assert response.status_code == 200
+    assert response.json()["is_achieved"] is True
+    update_sql, update_params = cursor.executed[-1]
+    assert "is_achieved = %s" in update_sql
+    assert update_params == (1, 1, 9)
+
+
+class DanmuDeleteCursor(EmptyCursor):
+    rowcount = 1
+
+    def __init__(self):
+        self.executed = []
+        self._fetchone = (7,)
+
+    def execute(self, sql, params=None):
+        normalized = " ".join(str(sql).split())
+        self.executed.append(normalized)
+        if normalized.startswith(f"SELECT id FROM `{settings.danmu_table}`"):
+            self._fetchone = (7,)
+        elif normalized.startswith("DELETE FROM"):
+            self.rowcount = 1
+
+    def fetchone(self):
+        return self._fetchone
+
+
+def test_danmu_delete_removes_likes_before_parent(monkeypatch):
+    from backend.routers import danmu as danmu_router
+
+    login_as("admin")
+    cursor = DanmuDeleteCursor()
+    monkeypatch.setattr(danmu_router, "get_db", lambda: recording_db(cursor))
+
+    response = client.delete("/danmu?id=7")
+
+    assert response.status_code == 200
+    like_delete = next(
+        index for index, sql in enumerate(cursor.executed)
+        if sql.startswith(f"DELETE FROM `{settings.danmu_table}_likes`")
+    )
+    parent_delete = next(
+        index for index, sql in enumerate(cursor.executed)
+        if sql.startswith(f"DELETE FROM `{settings.danmu_table}`")
+    )
+    assert like_delete < parent_delete

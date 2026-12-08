@@ -22,6 +22,35 @@ def _parse_date(value: str) -> datetime.date | None:
         return None
 
 
+def _validate_payload(body: dict, photo_url_default: str = "") -> tuple[dict | None, JSONResponse | None]:
+    event_date = str(body.get("event_date", "")).strip()
+    title = str(body.get("title", "")).strip()
+    content = str(body.get("content", "")).strip()
+    photo_url = str(body.get("photo_url", photo_url_default)).strip()
+    icon = str(body.get("icon", "💕")).strip() or "💕"
+
+    if not event_date or not title:
+        return None, _error("event_date and title are required", 400)
+    if _parse_date(event_date) is None:
+        return None, _error("invalid event_date", 400)
+    if len(title) > 100:
+        return None, _error("title too long (max 100)", 400)
+    if len(content) > 10000:
+        return None, _error("content too long (max 10000)", 400)
+    if len(photo_url) > 500:
+        return None, _error("photo_url too long (max 500)", 400)
+    if len(icon) > 10:
+        return None, _error("icon too long (max 10)", 400)
+
+    return {
+        "event_date": event_date,
+        "title": title,
+        "content": content,
+        "photo_url": photo_url,
+        "icon": icon,
+    }, None
+
+
 @router.get("/timeline")
 def list_timeline(_=Depends(require_auth)):
     with get_db() as conn:
@@ -45,34 +74,58 @@ def list_timeline(_=Depends(require_auth)):
 
 @router.post("/timeline")
 def create_timeline(body: dict, _=Depends(require_role("admin"))):
-    event_date = str(body.get("event_date", "")).strip()
-    title = str(body.get("title", "")).strip()
-    content = str(body.get("content", "")).strip()
-    photo_url = str(body.get("photo_url", "")).strip()
-    icon = str(body.get("icon", "💕")).strip() or "💕"
-
-    if not event_date or not title:
-        return _error("event_date and title are required", 400)
-    if _parse_date(event_date) is None:
-        return _error("invalid event_date", 400)
-    if len(title) > 100:
-        return _error("title too long (max 100)", 400)
-    if len(content) > 10000:
-        return _error("content too long (max 10000)", 400)
-    if len(photo_url) > 500:
-        return _error("photo_url too long (max 500)", 400)
-    if len(icon) > 10:
-        return _error("icon too long (max 10)", 400)
+    fields, error = _validate_payload(body)
+    if error:
+        return error
 
     with get_db() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
                 f"INSERT INTO `{settings.timeline_table}` (event_date, title, content, photo_url, icon) VALUES (%s, %s, %s, %s, %s)",
-                (event_date, title, content, photo_url, icon),
+                (
+                    fields["event_date"],
+                    fields["title"],
+                    fields["content"],
+                    fields["photo_url"],
+                    fields["icon"],
+                ),
             )
             row_id = cursor.lastrowid
         conn.commit()
     return {"ok": True, "id": row_id}
+
+
+@router.put("/timeline/{id}")
+def update_timeline(id: int, body: dict, _=Depends(require_role("admin"))):
+    if id <= 0:
+        return _error("invalid id", 400)
+    with get_db() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"SELECT photo_url FROM `{settings.timeline_table}` WHERE id = %s",
+                (id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return _error("not found", 404)
+            fields, error = _validate_payload(body, photo_url_default=row[0] or "")
+            if error:
+                return error
+            cursor.execute(
+                f"""UPDATE `{settings.timeline_table}`
+                SET event_date = %s, title = %s, content = %s, photo_url = %s, icon = %s
+                WHERE id = %s""",
+                (
+                    fields["event_date"],
+                    fields["title"],
+                    fields["content"],
+                    fields["photo_url"],
+                    fields["icon"],
+                    id,
+                ),
+            )
+        conn.commit()
+    return {"ok": True, "id": id}
 
 
 @router.delete("/timeline")

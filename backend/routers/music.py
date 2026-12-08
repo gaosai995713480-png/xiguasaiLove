@@ -105,7 +105,7 @@ def list_music(_=Depends(require_auth)):
 
 
 @router.post("/music")
-def add_music(body: dict, _=Depends(require_auth)):
+def add_music(body: dict, _=Depends(require_role("admin"))):
     netease_id = str(body.get("netease_id", body.get("id", ""))).strip()
     if not netease_id:
         return JSONResponse({"error": "netease_id or id is required"}, status_code=400)
@@ -146,7 +146,7 @@ def add_music(body: dict, _=Depends(require_auth)):
 
 
 @router.delete("/music")
-def delete_music(id: int, _=Depends(require_auth)):
+def delete_music(id: int, _=Depends(require_role("admin"))):
     if id <= 0:
         return JSONResponse({"error": "invalid id"}, status_code=400)
     with get_db() as conn:

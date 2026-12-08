@@ -4,6 +4,9 @@ import { reactive } from 'vue'
 
 const seekTo = vi.fn()
 const loadSongs = vi.fn()
+const authState = reactive({
+  isAdmin: true,
+})
 const musicState = reactive({
   songs: [
     { id: 1, netease_id: '1001', title: '测试歌曲', artist: '测试歌手', platform: 'netease' },
@@ -40,9 +43,7 @@ vi.mock('../stores/context', () => ({
 }))
 
 vi.mock('../stores/auth', () => ({
-  useAuthStore: () => ({
-    isAdmin: true,
-  }),
+  useAuthStore: () => authState,
 }))
 
 vi.mock('../api/index.js', () => ({
@@ -84,6 +85,7 @@ async function mountView() {
 describe('MusicView 移动端播放器交互', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    authState.isAdmin = true
     musicState.currentTime = 30
     musicState.duration = 120
   })
@@ -114,5 +116,14 @@ describe('MusicView 移动端播放器交互', () => {
     expect(wrapper.get('.song-del').attributes('aria-label')).toBe('删除歌曲 测试歌曲')
     expect(wrapper.get('.setting-btn').attributes('title')).toBe('Cookie 设置')
     expect(wrapper.get('.add-btn').attributes('type')).toBe('button')
+  })
+
+  it('普通用户看不到公共歌单的新增和删除入口', async () => {
+    authState.isAdmin = false
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('.add-btn').exists()).toBe(false)
+    expect(wrapper.find('.song-del').exists()).toBe(false)
   })
 })

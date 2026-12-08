@@ -165,28 +165,36 @@ export const danmuApi = {
   list: (limit = 50) => get(`/danmu?limit=${limit}`),
   send: (text) => post('/danmu', { text }),
   like: (id) => post('/danmu/like', { id }),
+  remove: (id) => del(`/danmu?id=${id}`),
 }
 
 export const timelineApi = {
   list: () => get('/api/timeline'),
   create: (data) => post('/api/timeline', data),
+  update: (id, data) => put(`/api/timeline/${id}`, data),
   remove: (id) => del(`/api/timeline?id=${id}`),
 }
 
 export const capsuleApi = {
   list: () => get('/api/capsules'),
   create: (data) => post('/api/capsules', data),
+  update: (id, data) => put(`/api/capsules/${id}`, data),
+  remove: (id) => del(`/api/capsules/${id}`),
   open: (id) => post('/api/capsules/open', { id }),
 }
 
 export const moodApi = {
   list: (year, month) => get(`/api/mood?year=${year}&month=${month}`),
   save: (data) => post('/api/mood', data),
+  remove: (date) => del(`/api/mood?mood_date=${encodeURIComponent(date)}`),
 }
 
 export const wishApi = {
   list: () => get('/api/wishes'),
   create: (data) => post('/api/wishes', data),
+  update: (id, data) => put(`/api/wishes/${id}`, data),
+  achieve: (id, achieved = true) => post(`/api/wishes/${id}/achieve`, { achieved }),
+  remove: (id) => del(`/api/wishes/${id}`),
 }
 
 export const dayApi = {
@@ -234,6 +242,7 @@ export const photoApi = {
     const res = await fetchWithAuth('/photos.json')
     return handlePhotoResponse(res)
   },
+  page: (params = {}) => get(`/photos/list${toQuery(params)}`),
   upload: (file, fileName) => uploadFile('/photos/upload-file', file, fileName),
   importZip: async (file) => {
     const data = await file.arrayBuffer()
@@ -243,6 +252,9 @@ export const photoApi = {
     })
     return handlePhotoResponse(res)
   },
+  update: (filename, data) => put(`/photos/${encodeURIComponent(filename)}`, data),
+  bulkDelete: (filenames) => post('/photos/bulk-delete', { filenames }),
+  downloadUrl: (filename) => `/photos/download/${encodeURIComponent(filename)}`,
   delete: (filename) => del(`/photos/${encodeURIComponent(filename)}`),
 }
 

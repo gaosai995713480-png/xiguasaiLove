@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const mockList = vi.fn()
 const mockLike = vi.fn()
 const mockSend = vi.fn()
+const mockRemove = vi.fn()
+const authState = reactive({ isAdmin: true })
 let setIntervalSpy
 let clearIntervalSpy
 const BASE_INTERVAL_MS = 1500
@@ -16,7 +18,12 @@ vi.mock('../api/index.js', () => ({
     list: (...args) => mockList(...args),
     like: (...args) => mockLike(...args),
     send: (...args) => mockSend(...args),
+    remove: (...args) => mockRemove(...args),
   },
+}))
+
+vi.mock('../stores/auth', () => ({
+  useAuthStore: () => authState,
 }))
 
 const flushPromises = async () => {
@@ -41,6 +48,7 @@ describe('DanmuBar', () => {
     vi.clearAllMocks()
     vi.useFakeTimers()
     localStorage.clear()
+    authState.isAdmin = true
     setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
     clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
     mockList.mockResolvedValue([
@@ -50,12 +58,14 @@ describe('DanmuBar', () => {
     ])
     mockLike.mockResolvedValue({ ok: true, likes: 1, liked: true })
     mockSend.mockResolvedValue({ ok: true, id: 999 })
+    mockRemove.mockResolvedValue({ ok: true })
     setVisibility('visible')
   })
 
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
@@ -151,6 +161,22 @@ describe('DanmuBar', () => {
     expect(item.querySelector('span').textContent).toBe(payload)
     expect(item.querySelector('.danmu-like').textContent).toContain('3')
     expect(item.querySelector('.danmu-like').dataset.id).toBe('42')
+
+    wrapper.unmount()
+  })
+
+  it('管理员可以在弹幕列表中删除弹幕', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const { default: DanmuBar } = await import('../components/DanmuBar.vue')
+    const wrapper = mount(DanmuBar, { attachTo: document.body })
+    await flushPromises()
+
+    const deleteButton = wrapper.get('.danmu-panel-delete')
+    await deleteButton.trigger('click')
+    await flushPromises()
+
+    expect(mockRemove).toHaveBeenCalledWith(1)
+    expect(mockList).toHaveBeenCalledTimes(2)
 
     wrapper.unmount()
   })

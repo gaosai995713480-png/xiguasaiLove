@@ -184,8 +184,9 @@ def collect_memories() -> dict:
             )
             wishes = _fetch(
                 cursor,
-                f"SELECT id, content, x, y, color, created_at FROM `{settings.wish_table}` ORDER BY created_at ASC",
-                ["id", "content", "x", "y", "color", "created_at"],
+                f"SELECT id, content, x, y, color, created_at, is_achieved, achieved_at "
+                f"FROM `{settings.wish_table}` ORDER BY created_at ASC",
+                ["id", "content", "x", "y", "color", "created_at", "is_achieved", "achieved_at"],
                 optional=False,
             )
             capsules = _fetch(
@@ -482,7 +483,8 @@ def render_markdown(memories: dict) -> str:
         if group["wishes"]:
             lines.append("### 愿望")
             for item in group["wishes"]:
-                lines.append(f"- {_one_line(item.get('content'))}")
+                achieved = "（已达成）" if item.get("is_achieved") else ""
+                lines.append(f"- {_one_line(item.get('content'))}{achieved}")
             lines.append("")
         if group["cooking"]:
             lines.append("### 做过的菜")

@@ -1,13 +1,15 @@
 """照片路由"""
+import mimetypes
 import io
 import logging
 import threading
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from ..config import settings
 from ..dependencies import require_gallery_access, require_role
@@ -25,6 +27,9 @@ MAX_ZIP_ENTRIES = 1000
 MAX_ZIP_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 MAX_ZIP_SINGLE_FILE_BYTES = 50 * 1024 * 1024
 MAX_PHOTO_NAME_LENGTH = 255
+MAX_PHOTO_DESCRIPTION_LENGTH = 10000
+MAX_ALBUM_CATEGORY_LENGTH = 100
+MAX_BULK_DELETE = 100
 
 _PHOTO_WRITE_LOCK = threading.Lock()
 
@@ -151,6 +156,107 @@ def _read_zip_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
     except (RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
         raise _ZipReadError("cannot read zip entry") from exc
 
+
+def _safe_photo_name(raw_name: str) -> str | None:
+    decoded = unquote(raw_name)
+    safe_name = sanitize_upload_filename(decoded)
+    if not safe_name or not is_image_filename(safe_name) or decoded != safe_name:
+        return None
+    return safe_name
+
+
+def _format_created_at(value) -> str:
+    if not value:
+        return ""
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    return str(value)
+
+
+def _photo_url(bucket, filename: str, raw_url: str, expires: int, thumbnail: bool = False) -> str:
+    if not bucket:
+        return raw_url
+    params = {"x-oss-process": "image/resize,w_500,m_lfit"} if thumbnail else None
+    return bucket.sign_url("GET", f"photos/{filename}", expires, slash_safe=True, params=params)
+
+
+def _collect_photo_items(bucket, expires: int) -> dict[str, dict]:
+    items_by_name: dict[str, dict] = {}
+
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id, filename, oss_url, description, album_category, created_at "
+                    "FROM love_photos"
+                )
+                rows = cursor.fetchall() or []
+        for row in rows:
+            filename = str(row[1] or "").strip()
+            if not filename or not is_image_filename(filename):
+                continue
+            album_category = str(row[4] or "default").strip() or "default"
+            items_by_name[_name_key(filename)] = {
+                "id": row[0],
+                "filename": filename,
+                "url": _photo_url(bucket, filename, str(row[2] or ""), expires),
+                "thumbnail_url": _photo_url(
+                    bucket, filename, str(row[2] or ""), expires, thumbnail=True
+                ),
+                "description": row[3] or "",
+                "album_category": album_category,
+                "created_at": _format_created_at(row[5]),
+            }
+    except Exception:
+        logger.warning("读取相册元数据失败，使用本地照片降级", exc_info=True)
+
+    photos_dir = settings.photos_dir
+    if photos_dir.exists():
+        for item in photos_dir.iterdir():
+            if not item.is_file() or not is_image_filename(item.name):
+                continue
+            key = _name_key(item.name)
+            if key in items_by_name:
+                continue
+            try:
+                created_at = datetime.fromtimestamp(item.stat().st_mtime).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            except OSError:
+                created_at = ""
+            items_by_name[key] = {
+                "id": f"local:{item.name}",
+                "filename": item.name,
+                "url": f"photos/{quote(item.name)}",
+                "thumbnail_url": f"photos/{quote(item.name)}",
+                "description": "",
+                "album_category": "default",
+                "created_at": created_at,
+            }
+    return items_by_name
+
+
+def _album_summaries(items: list[dict]) -> list[dict]:
+    counts: dict[str, int] = {}
+    for item in items:
+        name = str(item.get("album_category") or "default").strip() or "default"
+        counts[name] = counts.get(name, 0) + 1
+    return [
+        {"name": name, "count": count}
+        for name, count in sorted(counts.items(), key=lambda pair: pair[0].casefold())
+    ]
+
+
+def _attachment_headers(filename: str) -> dict[str, str]:
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii") or "photo"
+    return {
+        "Content-Disposition": (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(filename)}"
+        )
+    }
+
+
 @router.get("/photos.json")
 def list_photos(_=Depends(require_gallery_access)):
     # 彻底元数据化：优先查询数据库中的结构化对象
@@ -206,6 +312,85 @@ def list_photos(_=Depends(require_gallery_access)):
     ]
 
 
+@router.get("/photos/list")
+def list_photos_managed(
+    page: int = 1,
+    page_size: int = 24,
+    album: str = "",
+    q: str = "",
+    _=Depends(require_gallery_access),
+):
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 24), 100))
+    bucket = get_oss_bucket()
+    items = list(_collect_photo_items(bucket, aligned_expires()).values())
+    albums = _album_summaries(items)
+
+    album_filter = str(album or "").strip()
+    keyword = str(q or "").strip().casefold()
+    if album_filter:
+        items = [
+            item for item in items
+            if str(item.get("album_category") or "default") == album_filter
+        ]
+    if keyword:
+        items = [
+            item for item in items
+            if keyword in str(item.get("filename") or "").casefold()
+            or keyword in str(item.get("description") or "").casefold()
+        ]
+
+    items.sort(key=lambda item: photo_sort_key(Path(str(item["filename"]))))
+    total = len(items)
+    start = (page - 1) * page_size
+    return {
+        "items": items[start:start + page_size],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "albums": albums,
+    }
+
+
+@router.get("/photos/download/{file_name:path}")
+def download_photo(file_name: str, _=Depends(require_gallery_access)):
+    safe_name = _safe_photo_name(file_name)
+    if not safe_name:
+        return JSONResponse({"error": "invalid photo name"}, status_code=400)
+
+    headers = _attachment_headers(safe_name)
+    bucket = get_oss_bucket()
+    if bucket:
+        try:
+            obj = bucket.get_object(f"photos/{safe_name}")
+        except Exception:
+            logger.warning("从 OSS 下载照片失败: %s", safe_name, exc_info=True)
+            return JSONResponse({"error": "photo not found"}, status_code=404)
+
+        def iter_oss():
+            try:
+                while True:
+                    chunk = obj.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                obj.close()
+
+        media_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        return StreamingResponse(iter_oss(), media_type=media_type, headers=headers)
+
+    target = settings.photos_dir / safe_name
+    if not target.exists() or not target.is_file():
+        return JSONResponse({"error": "photo not found"}, status_code=404)
+    return FileResponse(
+        target,
+        media_type=mimetypes.guess_type(safe_name)[0] or "application/octet-stream",
+        headers=headers,
+        filename=safe_name,
+    )
+
+
 @router.get("/photos/{file_name:path}")
 def get_photo(file_name: str, _=Depends(require_gallery_access)):
     safe_name = sanitize_upload_filename(unquote(file_name))
@@ -217,6 +402,73 @@ def get_photo(file_name: str, _=Depends(require_gallery_access)):
         return JSONResponse({"error": "photo not found"}, status_code=404)
 
     return FileResponse(target)
+
+
+@router.put("/photos/{file_name:path}")
+def update_photo_metadata(
+    file_name: str,
+    body: dict,
+    _=Depends(require_role("admin")),
+):
+    safe_name = _safe_photo_name(file_name)
+    if not safe_name:
+        return JSONResponse({"error": "invalid photo name"}, status_code=400)
+
+    description = str(body.get("description", "") or "").strip()
+    album_category = str(body.get("album_category", "") or "").strip() or "default"
+    if len(description) > MAX_PHOTO_DESCRIPTION_LENGTH:
+        return JSONResponse({"error": "description too long"}, status_code=400)
+    if len(album_category) > MAX_ALBUM_CATEGORY_LENGTH:
+        return JSONResponse({"error": "album_category too long"}, status_code=400)
+
+    bucket = get_oss_bucket()
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id FROM love_photos WHERE filename = %s",
+                    (safe_name,),
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    cursor.execute(
+                        "UPDATE love_photos SET description = %s, album_category = %s "
+                        "WHERE filename = %s",
+                        (description, album_category, safe_name),
+                    )
+                else:
+                    local_target = settings.photos_dir / safe_name
+                    exists = local_target.is_file()
+                    oss_url = f"photos/{quote(safe_name)}"
+                    if bucket:
+                        try:
+                            if bucket.object_exists(f"photos/{safe_name}"):
+                                exists = True
+                                oss_url = f"{get_oss_domain()}/photos/{safe_name}"
+                        except Exception:
+                            logger.warning("检查 OSS 照片是否存在失败: %s", safe_name, exc_info=True)
+                    if not exists:
+                        return JSONResponse({"error": "photo not found"}, status_code=404)
+                    cursor.execute(
+                        "INSERT INTO love_photos "
+                        "(filename, oss_url, description, album_category) "
+                        "VALUES (%s, %s, %s, %s) "
+                        "ON DUPLICATE KEY UPDATE "
+                        "description = VALUES(description), "
+                        "album_category = VALUES(album_category)",
+                        (safe_name, oss_url, description, album_category),
+                    )
+            conn.commit()
+    except Exception:
+        logger.exception("更新照片元数据失败: %s", safe_name)
+        return JSONResponse({"error": "数据库写入失败"}, status_code=500)
+
+    return {
+        "ok": True,
+        "filename": safe_name,
+        "description": description,
+        "album_category": album_category,
+    }
 
 
 @router.post("/photos/upload-file")
@@ -403,37 +655,103 @@ async def import_photos(request: Request, _=Depends(require_role("admin"))):
         return JSONResponse({"error": "照片导入失败"}, status_code=500)
 
 
-@router.delete("/photos/{file_name:path}")
-def delete_photo(file_name: str, _=Depends(require_role("admin"))):
-    raw_name = unquote(file_name)
-    safe_name = sanitize_upload_filename(raw_name)
-    if not safe_name or not is_image_filename(safe_name) or raw_name != safe_name:
-        return JSONResponse({"error": "invalid photo name"}, status_code=400)
-
+def _delete_photo_by_name(safe_name: str) -> tuple[bool, bool, str]:
+    """删除 OSS/数据库/本地三处可能存在的同一照片。返回 deleted, failed, error。"""
     deleted = False
-
-    # 1. 尝试清理 OSS 及 MySQL 记录
+    failed = False
+    errors: list[str] = []
     bucket = get_oss_bucket()
+
     if bucket:
         try:
             bucket.delete_object(f"photos/{safe_name}")
-            with get_db() as conn:
-                with conn.cursor() as cursor:
-                    cursor.execute("DELETE FROM love_photos WHERE filename = %s", (safe_name,))
-                conn.commit()
             deleted = True
-        except Exception as e:
-            logger.error(f"Delete from OSS/DB failed: {e}")
+        except Exception as exc:
+            failed = True
+            errors.append(f"oss: {exc}")
+            logger.warning("从 OSS 删除照片失败: %s", safe_name, exc_info=True)
 
-    # 2. 尝试清理本地硬盘遗留（不管怎样都删一下，防漏网）
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM love_photos WHERE filename = %s",
+                    (safe_name,),
+                )
+                if cursor.rowcount:
+                    deleted = True
+            conn.commit()
+    except Exception as exc:
+        failed = True
+        errors.append(f"db: {exc}")
+        logger.warning("从数据库删除照片失败: %s", safe_name, exc_info=True)
+
     target = settings.photos_dir / safe_name
     if target.exists() and target.is_file():
         try:
             target.unlink()
             deleted = True
-        except Exception:
-            pass
+        except Exception as exc:
+            failed = True
+            errors.append(f"local: {exc}")
+            logger.warning("删除本地照片失败: %s", safe_name, exc_info=True)
 
+    return deleted, failed, "; ".join(errors)
+
+
+@router.post("/photos/bulk-delete")
+def bulk_delete_photos(body: dict, _=Depends(require_role("admin"))):
+    raw_names = body.get("filenames")
+    if not isinstance(raw_names, list) or not raw_names:
+        return JSONResponse({"error": "filenames is required"}, status_code=400)
+    if len(raw_names) > MAX_BULK_DELETE:
+        return JSONResponse(
+            {"error": f"一次最多删除 {MAX_BULK_DELETE} 张照片"},
+            status_code=400,
+        )
+
+    safe_names: list[str] = []
+    seen: set[str] = set()
+    for raw_name in raw_names:
+        safe_name = _safe_photo_name(str(raw_name))
+        if not safe_name:
+            return JSONResponse({"error": "invalid photo name"}, status_code=400)
+        key = _name_key(safe_name)
+        if key not in seen:
+            seen.add(key)
+            safe_names.append(safe_name)
+
+    deleted: list[str] = []
+    not_found: list[str] = []
+    failed: list[str] = []
+    for safe_name in safe_names:
+        was_deleted, was_failed, error = _delete_photo_by_name(safe_name)
+        if was_deleted:
+            deleted.append(safe_name)
+        elif was_failed:
+            failed.append(safe_name)
+        else:
+            not_found.append(safe_name)
+        if error:
+            logger.warning("批量删除照片未完全成功: %s (%s)", safe_name, error)
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "not_found": not_found,
+        "failed": failed,
+    }
+
+
+@router.delete("/photos/{file_name:path}")
+def delete_photo(file_name: str, _=Depends(require_role("admin"))):
+    safe_name = _safe_photo_name(file_name)
+    if not safe_name:
+        return JSONResponse({"error": "invalid photo name"}, status_code=400)
+
+    deleted, failed, error = _delete_photo_by_name(safe_name)
     if deleted:
         return {"ok": True, "deleted": safe_name}
+    if failed:
+        logger.warning("删除照片失败: %s (%s)", safe_name, error)
+        return JSONResponse({"error": "delete failed"}, status_code=500)
     return JSONResponse({"error": "photo not found"}, status_code=404)

@@ -1,7 +1,8 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, reactive, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
+import GlassModal from '../components/GlassModal.vue'
 import { photoApi, galleryApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { useContextStore } from '../stores/context'
@@ -15,6 +16,30 @@ const photos = ref([])
 const currentIndex = ref(0)
 const lightboxActive = ref(false)
 const actionError = ref('')
+const actionNotice = ref('')
+const page = ref(1)
+const pageSize = ref(24)
+const total = ref(0)
+const albums = ref([])
+const albumFilter = ref('')
+const searchKeyword = ref('')
+const selectionMode = ref(false)
+const selectedFilenames = ref([])
+const uploading = ref(false)
+const uploadProgress = ref('')
+const editModalVisible = ref(false)
+const editingPhoto = ref(null)
+const editForm = reactive({
+  description: '',
+  album_category: 'default',
+})
+
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+const selectedCount = computed(() => selectedFilenames.value.length)
+const allVisibleSelected = computed(() => (
+  photos.value.length > 0
+  && photos.value.every(photo => selectedFilenames.value.includes(photo.filename))
+))
 
 // ===== 密码锁 =====
 const STORAGE_KEY = 'gallery_unlocked'
@@ -55,17 +80,54 @@ function updateGalleryContext() {
       contextStore.setPageState(`正在大图预览相片，上传时间: ${photo.created_at || '未知'}`)
     }
   } else {
-    contextStore.setPageState(`正在浏览相册列表，共 ${photos.value.length} 张照片`)
+    contextStore.setPageState(`正在浏览相册列表，共 ${total.value} 张照片`)
   }
 }
 
-async function loadPhotos() {
+function normalizePhotoPayload(payload) {
+  if (Array.isArray(payload)) {
+    return {
+      items: payload,
+      total: payload.length,
+      page: 1,
+      page_size: payload.length || pageSize.value,
+      albums: [],
+    }
+  }
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  return {
+    items,
+    total: Number(payload?.total) || items.length,
+    page: Number(payload?.page) || page.value,
+    page_size: Number(payload?.page_size) || pageSize.value,
+    albums: Array.isArray(payload?.albums) ? payload.albums : [],
+  }
+}
+
+async function loadPhotos({ resetPage = false } = {}) {
+  if (resetPage) page.value = 1
   try {
-    photos.value = await photoApi.list()
+    const payload = await photoApi.page({
+      page: page.value,
+      page_size: pageSize.value,
+      album: albumFilter.value,
+      q: searchKeyword.value.trim(),
+    })
+    const data = normalizePhotoPayload(payload)
+    photos.value = data.items
+    total.value = data.total
+    pageSize.value = data.page_size
+    albums.value = data.albums
     actionError.value = ''
+    const maxPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (page.value > maxPage) {
+      page.value = maxPage
+      return loadPhotos()
+    }
     updateGalleryContext()
   } catch (e) {
     photos.value = []
+    total.value = 0
     const message = e?.message || '照片加载失败'
     if (message === '画廊未解锁') {
       unlocked.value = false
@@ -77,7 +139,57 @@ async function loadPhotos() {
   }
 }
 
+function albumLabel(name) {
+  return name === 'default' ? '未分类' : (name || '未分类')
+}
+
+function applyFilters() {
+  page.value = 1
+  selectedFilenames.value = []
+  loadPhotos()
+}
+
+function clearFilters() {
+  albumFilter.value = ''
+  searchKeyword.value = ''
+  applyFilters()
+}
+
+function goToPage(nextPage) {
+  const target = Math.min(pageCount.value, Math.max(1, nextPage))
+  if (target === page.value) return
+  page.value = target
+  selectedFilenames.value = []
+  loadPhotos()
+}
+
+function toggleSelectionMode() {
+  selectionMode.value = !selectionMode.value
+  if (!selectionMode.value) selectedFilenames.value = []
+}
+
+function toggleSelected(filename) {
+  if (selectedFilenames.value.includes(filename)) {
+    selectedFilenames.value = selectedFilenames.value.filter(name => name !== filename)
+  } else {
+    selectedFilenames.value = [...selectedFilenames.value, filename]
+  }
+}
+
+function selectAllVisible() {
+  if (allVisibleSelected.value) {
+    selectedFilenames.value = []
+    return
+  }
+  selectedFilenames.value = photos.value.map(photo => photo.filename)
+}
+
 function openLightbox(index) {
+  if (selectionMode.value) {
+    const photo = photos.value[index]
+    if (photo) toggleSelected(photo.filename)
+    return
+  }
   currentIndex.value = index
   lightboxActive.value = true
   document.body.style.overflow = 'hidden'
@@ -96,6 +208,7 @@ function closeLightbox() {
 }
 
 function navigate(dir) {
+  if (!photos.value.length) return
   currentIndex.value = (currentIndex.value + dir + photos.value.length) % photos.value.length
   updateGalleryContext()
 }
@@ -147,12 +260,10 @@ async function handleDelete() {
   deleting.value = true
   try {
     await photoApi.delete(photo.filename)
-    photos.value.splice(currentIndex.value, 1)
-    if (photos.value.length === 0) {
-      closeLightbox()
-    } else if (currentIndex.value >= photos.value.length) {
-      currentIndex.value = photos.value.length - 1
-    }
+    selectedFilenames.value = selectedFilenames.value.filter(name => name !== photo.filename)
+    closeLightbox()
+    await loadPhotos()
+    actionNotice.value = '照片已删除'
   } catch (e) {
     actionError.value = e?.message || '删除失败'
   } finally {
@@ -163,30 +274,39 @@ async function handleDelete() {
 // ===== 上传/导入 =====
 const uploadInput = ref(null)
 const importInput = ref(null)
-const uploading = ref(false)
 
 async function handleUpload(e) {
-  const files = e.target.files
+  const files = [...(e.target.files || [])]
   if (!files || !files.length) return
   uploading.value = true
   actionError.value = ''
-  let uploadedAny = false
-  let uploadError = ''
+  actionNotice.value = ''
+  uploadProgress.value = ''
+  let uploadedCount = 0
+  const failures = []
   try {
-    for (const file of files) {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index]
+      uploadProgress.value = `${index + 1}/${files.length}`
       try {
         await photoApi.upload(file, file.name)
-        uploadedAny = true
+        uploadedCount += 1
       } catch (error) {
-        uploadError = error?.message || '上传失败'
-        break
+        failures.push(`${file.name}: ${error?.message || '上传失败'}`)
       }
     }
-    if (uploadedAny) await loadPhotos()
+    if (uploadedCount) {
+      page.value = 1
+      await loadPhotos()
+      actionNotice.value = `上传完成：成功 ${uploadedCount} 张，失败 ${failures.length} 张`
+    }
   }
   finally {
-    if (uploadError) actionError.value = uploadError
+    if (failures.length) {
+      actionError.value = failures.join('；')
+    }
     uploading.value = false
+    uploadProgress.value = ''
     if (uploadInput.value) uploadInput.value.value = ''
   }
 }
@@ -198,6 +318,7 @@ async function handleImport(e) {
   actionError.value = ''
   try {
     await photoApi.importZip(file)
+    page.value = 1
     await loadPhotos()
   } catch (e) {
     actionError.value = e?.message || '导入失败'
@@ -206,6 +327,55 @@ async function handleImport(e) {
     uploading.value = false
     if (importInput.value) importInput.value.value = ''
   }
+}
+
+function openEditPhoto(photo) {
+  if (!authStore.isAdmin) return
+  editingPhoto.value = photo
+  editForm.description = photo.description || ''
+  editForm.album_category = photo.album_category || 'default'
+  editModalVisible.value = true
+}
+
+async function savePhotoMeta() {
+  if (!editingPhoto.value) return
+  try {
+    await photoApi.update(editingPhoto.value.filename, {
+      description: editForm.description,
+      album_category: editForm.album_category,
+    })
+    editModalVisible.value = false
+    editingPhoto.value = null
+    await loadPhotos()
+    if (lightboxActive.value) closeLightbox()
+    actionNotice.value = '照片信息已更新'
+  } catch (e) {
+    actionError.value = e?.message || '照片信息更新失败'
+  }
+}
+
+async function bulkDeleteSelected() {
+  const filenames = [...selectedFilenames.value]
+  if (!filenames.length) return
+  if (!confirm(`确定要永久删除选中的 ${filenames.length} 张照片吗？`)) return
+  deleting.value = true
+  try {
+    const result = await photoApi.bulkDelete(filenames)
+    const problems = [...(result?.not_found || []), ...(result?.failed || [])]
+    selectedFilenames.value = []
+    selectionMode.value = false
+    await loadPhotos()
+    actionNotice.value = `已删除 ${result?.deleted?.length || 0} 张照片`
+    if (problems.length) actionError.value = `有 ${problems.length} 张照片未删除`
+  } catch (e) {
+    actionError.value = e?.message || '批量删除失败'
+  } finally {
+    deleting.value = false
+  }
+}
+
+function downloadUrl(filename) {
+  return photoApi.downloadUrl(filename)
 }
 
 onMounted(() => {
@@ -254,23 +424,85 @@ onBeforeUnmount(() => {
       <template v-if="authStore.isAdmin">
         <input ref="uploadInput" type="file" accept="image/*" multiple hidden @change="handleUpload" />
         <input ref="importInput" type="file" accept=".zip" hidden @change="handleImport" />
-        <button class="gallery-action-btn" :disabled="uploading" @click="uploadInput?.click()">📷 上传</button>
+        <button class="gallery-action-btn" :disabled="uploading" @click="uploadInput?.click()">
+          {{ uploading && uploadProgress ? `上传 ${uploadProgress}` : '📷 上传' }}
+        </button>
         <button class="gallery-action-btn" :disabled="uploading" @click="importInput?.click()">📦 导入</button>
       </template>
-      <span class="photo-count">{{ photos.length ? `共 ${photos.length} 张` : '' }}</span>
+      <span class="photo-count">{{ total ? `共 ${total} 张` : '' }}</span>
     </TopBar>
 
+    <div class="gallery-toolbar">
+      <input
+        v-model="searchKeyword"
+        type="search"
+        class="gallery-search"
+        placeholder="搜索文件名或描述"
+        aria-label="搜索照片"
+        @keydown.enter="applyFilters"
+      />
+      <select v-model="albumFilter" class="album-select" aria-label="按相册筛选" @change="applyFilters">
+        <option value="">全部相册</option>
+        <option v-for="album in albums" :key="album.name" :value="album.name">
+          {{ albumLabel(album.name) }}（{{ album.count }}）
+        </option>
+      </select>
+      <button class="gallery-action-btn" type="button" @click="applyFilters">筛选</button>
+      <button
+        v-if="albumFilter || searchKeyword"
+        class="gallery-action-btn"
+        type="button"
+        @click="clearFilters"
+      >清除</button>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="manage-bar">
+      <button
+        class="gallery-action-btn"
+        type="button"
+        :class="{ 'is-active': selectionMode }"
+        @click="toggleSelectionMode"
+      >{{ selectionMode ? '退出管理' : '管理照片' }}</button>
+      <template v-if="selectionMode">
+        <button class="gallery-action-btn" type="button" @click="selectAllVisible">
+          {{ allVisibleSelected ? '取消全选' : '全选本页' }}
+        </button>
+        <button
+          class="gallery-action-btn is-danger"
+          type="button"
+          :disabled="!selectedCount || deleting"
+          @click="bulkDeleteSelected"
+        >删除选中（{{ selectedCount }}）</button>
+      </template>
+    </div>
+
     <p v-if="actionError" class="gallery-error">{{ actionError }}</p>
+    <p v-if="actionNotice" class="gallery-notice" role="status">{{ actionNotice }}</p>
 
     <div class="gallery" v-if="photos.length">
       <div
         v-for="(photo, i) in photos"
         :key="photo.id || i"
         class="gallery-item"
+        :class="{ 'is-selected': selectedFilenames.includes(photo.filename) }"
         @click="openLightbox(i)"
       >
+        <span
+          v-if="selectionMode"
+          class="select-badge"
+          :class="{ 'is-selected': selectedFilenames.includes(photo.filename) }"
+          aria-hidden="true"
+        >{{ selectedFilenames.includes(photo.filename) ? '✓' : '' }}</span>
+        <button
+          v-if="authStore.isAdmin && !selectionMode"
+          class="photo-edit-btn"
+          type="button"
+          :aria-label="`编辑照片 ${photo.filename}`"
+          title="编辑照片信息"
+          @click.stop="openEditPhoto(photo)"
+        >✏️</button>
         <img :src="photo.thumbnail_url || photo.url" :alt="photo.description || `照片 ${i + 1}`" loading="lazy" />
-        <div class="photo-info" v-if="photo.description || photo.created_at">
+        <div class="photo-info" v-if="photo.description || photo.created_at || photo.album_category">
           <button
             v-if="photoDay(photo.created_at)"
             class="photo-date"
@@ -278,12 +510,19 @@ onBeforeUnmount(() => {
             :aria-label="`查看 ${photoDay(photo.created_at)} 这一天的记录`"
             @click.stop="goPhotoDay(photo)"
           >📅 {{ photoDay(photo.created_at) }}</button>
+          <span v-if="photo.album_category" class="album-tag">{{ albumLabel(photo.album_category) }}</span>
           <p class="photo-desc" v-if="photo.description">{{ photo.description }}</p>
         </div>
       </div>
     </div>
 
     <div class="empty-state" v-else>还没有照片哦，快去上传吧 📸</div>
+
+    <div class="pagination" v-if="pageCount > 1">
+      <button class="gallery-action-btn" type="button" :disabled="page <= 1" @click="goToPage(page - 1)">上一页</button>
+      <span>第 {{ page }} / {{ pageCount }} 页</span>
+      <button class="gallery-action-btn" type="button" :disabled="page >= pageCount" @click="goToPage(page + 1)">下一页</button>
+    </div>
 
     <!-- Lightbox -->
     <Teleport to="body">
@@ -312,11 +551,22 @@ onBeforeUnmount(() => {
         <button class="lightbox-nav lightbox-next" @click="navigate(1)">›</button>
         <div class="lightbox-bottom">
           <div class="lightbox-counter">{{ currentIndex + 1 }} / {{ photos.length }}</div>
+          <a
+            v-if="photos[currentIndex]"
+            class="lightbox-download"
+            :href="downloadUrl(photos[currentIndex].filename)"
+            download
+          >⬇️ 下载原图</a>
           <button
             v-if="photoDay(photos[currentIndex]?.created_at)"
             class="lightbox-day"
             @click.stop="goPhotoDay(photos[currentIndex])"
           >📅 这一天</button>
+          <button
+            v-if="authStore.isAdmin && photos[currentIndex]"
+            class="lightbox-edit"
+            @click.stop="openEditPhoto(photos[currentIndex])"
+          >✏️ 编辑</button>
           <button
             v-if="authStore.isAdmin"
             class="lightbox-delete"
@@ -326,6 +576,37 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </Teleport>
+
+    <GlassModal v-model="editModalVisible" title="✏️ 编辑照片信息">
+      <div class="photo-edit-form">
+        <label>
+          <span>照片说明</span>
+          <textarea
+            v-model="editForm.description"
+            rows="4"
+            maxlength="10000"
+            placeholder="写下这张照片的故事..."
+          ></textarea>
+        </label>
+        <label>
+          <span>相册分类</span>
+          <input
+            v-model="editForm.album_category"
+            type="text"
+            maxlength="100"
+            list="gallery-album-options"
+            placeholder="例如：旅行、日常"
+          />
+          <datalist id="gallery-album-options">
+            <option v-for="album in albums" :key="album.name" :value="album.name">{{ albumLabel(album.name) }}</option>
+          </datalist>
+        </label>
+        <div class="photo-edit-actions">
+          <button class="gallery-action-btn" type="button" @click="editModalVisible = false">取消</button>
+          <button class="btn-primary" type="button" @click="savePhotoMeta">保存</button>
+        </div>
+      </div>
+    </GlassModal>
   </template>
 </template>
 
@@ -477,6 +758,69 @@ onBeforeUnmount(() => {
   font-size: 14px;
 }
 
+.gallery-notice {
+  max-width: 1400px;
+  margin: 8px auto 0;
+  padding: 0 var(--page-pad-x);
+  color: #86efac;
+  font-size: 14px;
+}
+
+.gallery-toolbar,
+.manage-bar {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 0 var(--page-pad-x);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gallery-toolbar {
+  margin-top: var(--page-pad-top);
+}
+
+.manage-bar {
+  margin-top: 10px;
+}
+
+.gallery-search,
+.album-select {
+  min-height: var(--touch-min);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-primary);
+  padding: 0 12px;
+  font: inherit;
+  outline: none;
+}
+
+.gallery-search {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+.album-select {
+  min-width: 150px;
+}
+
+.gallery-search:focus,
+.album-select:focus {
+  border-color: var(--primary);
+}
+
+.gallery-action-btn.is-active {
+  background: rgba(255, 107, 157, 0.22);
+  border-color: rgba(255, 107, 157, 0.5);
+}
+
+.gallery-action-btn.is-danger {
+  color: #fecdd3;
+  border-color: rgba(251, 113, 133, 0.35);
+}
+
 .gallery {
   min-width: 0;
   padding: var(--page-pad-top) var(--page-pad-x) var(--page-pad-bottom);
@@ -488,6 +832,7 @@ onBeforeUnmount(() => {
 }
 
 .gallery-item {
+  position: relative;
   min-width: 0;
   border-radius: 16px;
   overflow: hidden;
@@ -496,6 +841,59 @@ onBeforeUnmount(() => {
   background: rgba(25, 25, 40, 0.4);
   display: flex;
   flex-direction: column;
+}
+
+.gallery-item.is-selected {
+  box-shadow: 0 0 0 3px rgba(255, 107, 157, 0.8);
+}
+
+.select-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.select-badge.is-selected {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.photo-edit-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 16px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s, background 0.2s;
+}
+
+.gallery-item:hover .photo-edit-btn,
+.photo-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.photo-edit-btn:hover {
+  background: rgba(255, 107, 157, 0.85);
 }
 
 .gallery-item:hover {
@@ -535,6 +933,20 @@ onBeforeUnmount(() => {
 
 .photo-date:hover {
   color: var(--accent, #ffd6e7);
+}
+
+.album-tag {
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 0 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 107, 157, 0.16);
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .photo-desc {
@@ -670,6 +1082,37 @@ onBeforeUnmount(() => {
 .lightbox-delete:hover:not(:disabled) { background: rgba(220, 50, 50, 0.9); }
 .lightbox-delete:disabled { opacity: 0.5; cursor: not-allowed; }
 
+.lightbox-download,
+.lightbox-edit {
+  min-height: 44px;
+  padding: 6px 16px;
+  border-radius: 20px;
+  border: none;
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.lightbox-download {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.lightbox-download:hover {
+  background: rgba(56, 189, 248, 0.45);
+}
+
+.lightbox-edit {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.lightbox-edit:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
 .lightbox-day {
   min-height: 44px; padding: 6px 16px; border-radius: 20px;
   background: rgba(255, 255, 255, 0.16); border: none;
@@ -678,6 +1121,61 @@ onBeforeUnmount(() => {
 }
 
 .lightbox-day:hover { background: rgba(255, 255, 255, 0.28); }
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 0 var(--page-pad-x) var(--page-pad-bottom);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.photo-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.photo-edit-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.photo-edit-form textarea,
+.photo-edit-form input {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-primary);
+  padding: 11px 13px;
+  font: inherit;
+  outline: none;
+}
+
+.photo-edit-form textarea {
+  resize: vertical;
+  min-height: 100px;
+}
+
+.photo-edit-form textarea:focus,
+.photo-edit-form input:focus {
+  border-color: var(--primary);
+}
+
+.photo-edit-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.photo-edit-actions > * {
+  flex: 1;
+}
 
 @media (max-width: 1100px) { .gallery { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 720px) { .gallery { grid-template-columns: repeat(2, 1fr); gap: 10px; } }
@@ -699,11 +1197,34 @@ onBeforeUnmount(() => {
 
 @media (max-width: 720px) {
   .gallery-error { font-size: 13px; }
+  .gallery-toolbar,
+  .manage-bar {
+    gap: 6px;
+  }
+  .gallery-search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .album-select {
+    flex: 1;
+    min-width: 0;
+  }
+  .gallery-notice { font-size: 13px; }
   .gallery-item { border-radius: 12px; }
   .lock-card { padding: 36px 20px 28px; }
   .gallery-action-btn { padding: 8px 10px; font-size: 12px; min-height: var(--touch-min); }
+  .photo-edit-btn { opacity: 0.75; }
   .photo-count { display: none; }
   .empty-state { padding: var(--page-pad-top) 24px var(--page-pad-bottom); }
   .lightbox-caption { max-height: min(24dvh, 150px); }
+  .lightbox-bottom { gap: 6px 8px; }
+  .lightbox-download,
+  .lightbox-edit,
+  .lightbox-day,
+  .lightbox-delete {
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+  .pagination { gap: 8px; }
 }
 </style>

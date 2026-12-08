@@ -48,4 +48,60 @@ describe('photoApi', () => {
     await expect(photoApi.importZip(file)).rejects.toThrow('invalid zip file')
     expect(mockToastError).toHaveBeenCalledWith('invalid zip file')
   })
+
+  it('分页查询携带页码、分类和关键词', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        items: [],
+        total: 0,
+        page: 2,
+        page_size: 24,
+        albums: [],
+      }),
+    })
+
+    await photoApi.page({ page: 2, page_size: 24, album: '旅行', q: '海边' })
+
+    const [url] = mockFetch.mock.calls[0]
+    expect(url).toBe('/photos/list?page=2&page_size=24&album=%E6%97%85%E8%A1%8C&q=%E6%B5%B7%E8%BE%B9')
+  })
+
+  it('更新照片元数据使用编码后的文件名和 PUT', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ ok: true }),
+    })
+
+    await photoApi.update('海边 1.jpg', {
+      description: '日落',
+      album_category: '旅行',
+    })
+
+    const [url, options] = mockFetch.mock.calls[0]
+    expect(url).toBe('/photos/%E6%B5%B7%E8%BE%B9%201.jpg')
+    expect(options.method).toBe('PUT')
+    expect(JSON.parse(options.body)).toEqual({
+      description: '日落',
+      album_category: '旅行',
+    })
+  })
+
+  it('批量删除提交文件名数组并生成原图下载地址', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ ok: true, deleted: ['a.jpg'] }),
+    })
+
+    await photoApi.bulkDelete(['a.jpg', 'b.jpg'])
+
+    const [url, options] = mockFetch.mock.calls[0]
+    expect(url).toBe('/photos/bulk-delete')
+    expect(options.method).toBe('POST')
+    expect(JSON.parse(options.body)).toEqual({ filenames: ['a.jpg', 'b.jpg'] })
+    expect(photoApi.downloadUrl('海边 1.jpg')).toBe('/photos/download/%E6%B5%B7%E8%BE%B9%201.jpg')
+  })
 })

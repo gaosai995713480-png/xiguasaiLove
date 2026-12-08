@@ -161,7 +161,11 @@ def sample_payload(photo_name="day-one.jpg"):
             (1, day, "😊", "很好", 5),
         ],
         "wishes": [
-            (1, "一直走下去", 0.5, 0.5, "#ffd700", datetime.datetime(2023, 10, 26, 20, 0, 0)),
+            (
+                1, "一直走下去", 0.5, 0.5, "#ffd700",
+                datetime.datetime(2023, 10, 26, 20, 0, 0),
+                1, datetime.datetime(2023, 10, 27, 9, 0, 0),
+            ),
         ],
         "capsules": [
             (1, "给未来的我们", datetime.date(2026, 10, 26), 0, datetime.datetime(2023, 10, 26, 21, 0, 0)),
@@ -278,6 +282,7 @@ def test_admin_export_zip_contains_memories_and_photos(monkeypatch):
     assert data["timeline"][0]["title"] == "在一起"
     assert data["capsules"][0]["content"] == "给未来的我们"
     assert data["playlist"][0]["song_name"] == "小幸运"
+    assert data["wishes"][0]["is_achieved"] == 1
     assert "config" not in data
     assert "cookies" not in data
     assert "users" not in data
@@ -285,6 +290,7 @@ def test_admin_export_zip_contains_memories_and_photos(monkeypatch):
     assert not any("cookie" in key.lower() or "password" in key.lower() or "secret" in key.lower() for key in keys)
     assert "在一起" in markdown
     assert "西湖" in markdown
+    assert "（已达成）" in markdown
     photo_info = archive.getinfo(next(name for name in names if name.endswith(f"photos/{photo_name}")))
     map_info = archive.getinfo(next(name for name in names if name.endswith("map/west-lake.jpg")))
     json_info = archive.getinfo(json_name)

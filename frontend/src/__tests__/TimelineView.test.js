@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 
 const mockList = vi.fn()
 const mockCreate = vi.fn()
+const mockUpdate = vi.fn()
 const mockRemove = vi.fn()
 const mockPush = vi.fn()
 const authState = reactive({ isAdmin: true })
@@ -12,6 +13,7 @@ vi.mock('../api/index.js', () => ({
   timelineApi: {
     list: (...args) => mockList(...args),
     create: (...args) => mockCreate(...args),
+    update: (...args) => mockUpdate(...args),
     remove: (...args) => mockRemove(...args),
   },
 }))
@@ -47,6 +49,7 @@ describe('TimelineView', () => {
     authState.isAdmin = true
     mockList.mockResolvedValue([])
     mockCreate.mockResolvedValue({ ok: true, id: 2 })
+    mockUpdate.mockResolvedValue({ ok: true })
     mockRemove.mockResolvedValue({ ok: true })
   })
 
@@ -97,5 +100,34 @@ describe('TimelineView', () => {
       event_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     }))
     expect(wrapper.find('.glass-modal-stub').exists()).toBe(false)
+  })
+
+  it('管理员编辑时间轴时调用更新接口并保留原照片字段', async () => {
+    mockList.mockResolvedValue([
+      {
+        id: 7,
+        event_date: '2026-11-25',
+        title: '原标题',
+        content: '原内容',
+        photo_url: '/photos/keep.jpg',
+        icon: '💕',
+      },
+    ])
+    const wrapper = await mountView()
+    await flushPromises()
+
+    await wrapper.find('.edit-btn').trigger('click')
+    const inputs = wrapper.findAll('.form-group input')
+    await inputs[1].setValue('修改后的标题')
+    await wrapper.find('.form-actions .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(mockUpdate).toHaveBeenCalledWith(7, expect.objectContaining({
+      title: '修改后的标题',
+      event_date: '2026-11-25',
+    }))
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('photo_url')
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(mockList).toHaveBeenCalledTimes(2)
   })
 })

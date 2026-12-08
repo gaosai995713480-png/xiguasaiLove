@@ -6,8 +6,10 @@
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { danmuApi } from '../api'
 import { useToast } from '../composables/useToast'
+import { useAuthStore } from '../stores/auth'
 
 const { error: toastError } = useToast()
+const authStore = useAuthStore()
 
 const danmuInput = ref('')
 const danmuList = ref([])
@@ -107,6 +109,16 @@ async function handleLike(item, likeEl) {
 async function handlePanelLike(item, event) {
   const btn = event.currentTarget
   await handleLike(item, btn)
+}
+
+async function removeDanmu(item) {
+  if (!authStore.isAdmin) return
+  if (!confirm(`确定要删除这条弹幕吗？\n${item.text}`)) return
+  try {
+    await danmuApi.remove(item.id)
+    clearDanmuLayer()
+    await loadDanmu()
+  } catch { /* API layer handles toast */ }
 }
 
 function spawnDanmu(item, fresh = false) {
@@ -260,6 +272,14 @@ onUnmounted(() => {
         >
           ❤️ {{ item.likes || 0 }}
         </button>
+        <button
+          v-if="authStore.isAdmin"
+          class="danmu-panel-delete"
+          type="button"
+          :aria-label="`删除弹幕 ${item.text}`"
+          title="删除弹幕"
+          @click="removeDanmu(item)"
+        >✕</button>
       </div>
     </div>
   </div>
@@ -558,6 +578,15 @@ onUnmounted(() => {
   border-color: rgba(255, 107, 157, 0.3); color: var(--accent);
 }
 .danmu-panel-like.is-liked { color: var(--accent); }
+.danmu-panel-delete {
+  background: none; border: 1px solid transparent; color: rgba(255, 255, 255, 0.35);
+  width: 32px; height: 32px; border-radius: 8px; cursor: pointer;
+  flex-shrink: 0; font-size: 13px;
+}
+.danmu-panel-delete:hover {
+  color: #fff; background: rgba(255, 80, 80, 0.25);
+  border-color: rgba(255, 80, 80, 0.35);
+}
 
 @media (max-width: 720px) {
   .danmu-bar {
